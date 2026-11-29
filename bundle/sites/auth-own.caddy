@@ -1,0 +1,1 @@
+# The organization's own OIDC provider serves sign-in; Caddy routes no account service.

@@ -1,0 +1,78 @@
+{{- if (.Values.workload.approvalPolicies).create }}
+{{- $root := . }}
+{{- $fullname := include "corfedo.fullname" . }}
+{{- $issuer := include "corfedo.workload.issuerRef" . | fromYaml }}
+{{- $certificates := include "corfedo.workload.certificates" . | fromYaml }}
+{{- range $family := (include "corfedo.workload.families" . | fromYaml).families }}
+{{- $policy := include "corfedo.workload.policyName" (dict "root" $root "family" $family.family) }}
+{{- $labels := dict "root" $root "component" $family.component }}
+---
+# cert-manager signs a request of the release's namespace to the workload issuer only when a policy allows it and its
+# requester may use that policy. This policy allows the certificates of one family, {{ $family.family }}: their URIs, DNS names
+# and usages, no CA certificate and no lifetime beyond the one the chart requests.
+apiVersion: policy.cert-manager.io/v1alpha1
+kind: CertificateRequestPolicy
+metadata:
+  name: {{ $policy | quote }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+spec:
+  allowed:
+    uris:
+      required: true
+      values:
+        {{- range $uri := $family.uris }}
+        - {{ $uri | quote }}
+        {{- end }}
+    {{- with $family.dnsNames }}
+    dnsNames:
+      values:
+        {{- range $host := . }}
+        - {{ $host | quote }}
+        {{- end }}
+    {{- end }}
+    usages:
+      {{- toYaml $family.usages | nindent 6 }}
+  # A request states its lifetime, which may not exceed the lifetime of the workload certificates.
+  constraints:
+    maxDuration: {{ $certificates.duration | quote }}
+  selector:
+    issuerRef:
+      name: {{ $issuer.name | quote }}
+      kind: {{ $issuer.kind | quote }}
+      group: {{ $issuer.group | quote }}
+    namespace:
+      matchNames:
+        - {{ $root.Release.Namespace | quote }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-certificate-policy-{{ $family.family }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+rules:
+  - apiGroups: [policy.cert-manager.io]
+    resources: [certificaterequestpolicies]
+    verbs: [use]
+    resourceNames: [{{ $policy | quote }}]
+---
+# Only the requester of this family's certificates may use its policy.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-certificate-policy-{{ $family.family }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}-certificate-policy-{{ $family.family }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $family.requester.name | quote }}
+    namespace: {{ $family.requester.namespace | quote }}
+{{- end }}
+{{- end }}

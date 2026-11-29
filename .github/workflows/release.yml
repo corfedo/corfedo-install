@@ -1,0 +1,65 @@
+name: Release
+# A tag vX.Y.Z publishes the installation release X.Y.Z: the bundle and its checksum as GitHub release assets, then the
+# same commit's install.sh on get.corfedo.ai. The job keycloak-image first publishes the Corfedo Keycloak image under the
+# name bundle/release.env gives it; the other component images in bundle/release.env must already be published.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  keycloak-image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Image name
+        id: image
+        run: echo "name=$(sed -n 's/^CORFEDO_KEYCLOAK_IMAGE=//p' bundle/release.env)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: keycloak
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.image.outputs.name }}
+          push: true
+  release:
+    needs: keycloak-image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the installer
+        run: |
+          dash -n install.sh
+          bash -n install.sh
+      - name: Package
+        run: scripts/package.sh dist
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+      - name: Publish the release
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/corfedo-bundle.tar.gz dist/corfedo-bundle.tar.gz.sha256 \
+            --verify-tag --title "Corfedo installation ${GITHUB_REF_NAME#v}" \
+            $(case "$GITHUB_REF_NAME" in *-*) echo --prerelease ;; esac)
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # A prerelease never replaces the installer that get.corfedo.ai serves.
+      - name: Deploy get.corfedo.ai
+        if: ${{ !contains(github.ref_name, '-') }}
+        run: npx --yes wrangler@4.149.0 deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -1,0 +1,235 @@
+{{- $root := . }}
+{{- $roles := include "corfedo.roles" . | fromYaml }}
+{{- range $name := keys .Values.roles | sortAlpha }}
+{{- if not (hasKey $roles $name) }}
+{{- fail (printf "roles.%s is not a platform profile; the profiles are %s." $name (keys $roles | sortAlpha | join ", ")) }}
+{{- end }}
+{{- end }}
+{{- /* The connections of every profile's replicas, and the sum's terms by profile. */}}
+{{- $connections := 0 }}
+{{- $terms := list }}
+{{- $budgetKey := include "corfedo.environment.key" "CORFEDO_Database__MaxConnections" }}
+{{- range $name, $shape := $roles }}
+{{- $settings := include "corfedo.platform.settings" (dict "root" $root "name" $name "shape" $shape) | fromYaml }}
+{{- $files := (include "corfedo.platform.secretFiles" (dict "root" $root "name" $name "shape" $shape) | fromYaml).files }}
+{{- $generated := include "corfedo.platform.environment" (dict "root" $root "name" $name "shape" $shape "settings" $settings "files" $files) | fromYaml }}
+{{- $env := include "corfedo.environment" (dict "owner" $name "variables" (concat (list $generated) $settings.env) "extraEnv" $settings.extraEnv) }}
+{{- /* The pod's connection budget as its process reads it: the last of maxConnections, env and extraEnv. */}}
+{{- $budget := "" }}
+{{- range $entry := fromYamlArray $env }}
+{{- if eq (include "corfedo.environment.key" (toString $entry.name)) $budgetKey }}
+{{- $budget = $entry.value | default "" | toString }}
+{{- end }}
+{{- end }}
+{{- if not (regexMatch "^[0-9]+$" $budget) }}
+{{- fail (printf "CORFEDO_Database__MaxConnections of %s must be a number in the values, which the connection check adds up; set roles.%s.maxConnections." $name $name) }}
+{{- end }}
+{{- $replicas := $settings.replicas | int }}
+{{- $connections = add $connections (mul $replicas (atoi $budget)) }}
+{{- $terms = append $terms (printf "%s %d x %s" $name $replicas $budget) }}
+{{- $listeners := $shape.listeners | default list }}
+{{- $labels := dict "root" $root "component" $name }}
+{{- $authorities := $root.Values.certificateAuthorities | default dict }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "corfedo.fullname" $root }}-{{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+    {{- include "corfedo.platform.groupLabel" $root | nindent 4 }}
+spec:
+  replicas: {{ $replicas }}
+  {{- with $settings.strategy }}
+  strategy:
+    {{- if eq (toString .type) "Recreate" }}
+    {{- /* Recreate takes no rollingUpdate settings. */}}
+    type: Recreate
+    {{- else }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "corfedo.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- merge (include "corfedo.selectorLabels" $labels | fromYaml) (include "corfedo.platform.groupLabel" $root | fromYaml) $settings.podLabels | toYaml | nindent 8 }}
+      {{- with $settings.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "corfedo.fullname" $root }}-{{ $name }}
+      automountServiceAccountToken: false
+      # Service variables of Services named after the release would fall under the CORFEDO_ configuration prefix.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $settings.terminationGracePeriodSeconds | int }}
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The user and group of the platform image; secret files are readable through the group.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: platform
+          image: {{ include "corfedo.platform.image" $root }}
+          imagePullPolicy: {{ $root.Values.image.platform.pullPolicy }}
+          args: [serve, --profile, {{ $name }}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            {{- $env | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+            {{- if has "internal" $listeners }}
+            - name: internal
+              containerPort: 8443
+            {{- end }}
+            {{- if has "engine" $listeners }}
+            - name: engine
+              containerPort: 8444
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 3
+            timeoutSeconds: 3
+            failureThreshold: 20
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          {{- if gt ($settings.preStopSeconds | int) 0 }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ $settings.preStopSeconds | int }}
+          {{- end }}
+          {{- with $settings.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: secrets
+              mountPath: {{ include "corfedo.platform.secretsPath" $root }}
+              readOnly: true
+            {{- if $shape.keyDirectory }}
+            - name: keys
+              mountPath: /etc/corfedo/keys
+              readOnly: true
+            {{- end }}
+            {{- if $shape.workload }}
+            - name: workload
+              mountPath: /etc/corfedo/workload
+              readOnly: true
+            {{- end }}
+            {{- if $authorities.name }}
+            - name: certificate-authorities
+              mountPath: /etc/corfedo/certificate-authorities
+              readOnly: true
+            {{- end }}
+            {{- with $settings.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        # Mounted as directories, so a replaced Secret reaches the files without a restart.
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- $mounted := dict }}
+              {{- range $file := $files }}
+              {{- if not (hasKey $mounted $file.path) }}
+              {{- $_ := set $mounted $file.path true }}
+              - secret:
+                  name: {{ $file.secret | quote }}
+                  items:
+                    - key: {{ $file.key | quote }}
+                      path: {{ $file.path | quote }}
+              {{- end }}
+              {{- end }}
+        {{- if $shape.keyDirectory }}
+        - name: keys
+          secret:
+            secretName: {{ (include "corfedo.installationSecrets" $root | fromYaml).keyDirectory.name | quote }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if $shape.workload }}
+        {{- $bundle := $root.Values.workload.trustBundle | default dict }}
+        - name: workload
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ printf "%s-%s-workload" (include "corfedo.fullname" $root) $name | quote }}
+                  items:
+                    - key: tls.crt
+                      path: tls.crt
+                    - key: tls.key
+                      path: tls.key
+              - configMap:
+                  name: {{ tpl (required "workload.trustBundle.name is required: the ConfigMap that holds the trusted certificate authorities." $bundle.name) $root | quote }}
+                  items:
+                    - key: {{ required "workload.trustBundle.key is required." $bundle.key | quote }}
+                      path: ca.crt
+        {{- end }}
+        {{- if $authorities.name }}
+        - name: certificate-authorities
+          configMap:
+            name: {{ tpl $authorities.name $root | quote }}
+            items:
+              - key: {{ required "certificateAuthorities.key is required: the key of the ConfigMap that holds the certificates." $authorities.key | quote }}
+                path: ca.crt
+        {{- end }}
+        {{- with $settings.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $settings.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $settings.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $settings.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $settings.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- $database := $root.Values.database }}
+{{- if kindIs "invalid" $database.maxConnections }}
+{{- fail "database.maxConnections is required: the PostgreSQL server's max_connections." }}
+{{- end }}
+{{- $operator := include "corfedo.operator.connections" $root | int }}
+{{- $keycloak := include "corfedo.keycloak.connections" $root | int }}
+{{- $needed := add $connections $operator $keycloak (int $database.otherConnections) }}
+{{- $available := sub (int $database.maxConnections) (int $database.reservedConnections) }}
+{{- if gt $needed $available }}
+{{- fail (printf "The release needs %d PostgreSQL connections, but the server leaves %d: database.maxConnections %d less database.reservedConnections %d. The sum: %d for the profiles' replicas at their Database:MaxConnections (%s), %d for one operator command at a time (the setup Job or a command in the toolbox), %d for the pool of the chart's Keycloak (keycloak.database.poolSize) and %d of database.otherConnections." $needed $available (int $database.maxConnections) (int $database.reservedConnections) $connections (join ", " $terms) $operator $keycloak (int $database.otherConnections)) }}
+{{- end }}

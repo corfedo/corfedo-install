@@ -1,0 +1,42 @@
+{{- $root := . }}
+{{- $fullname := include "corfedo.fullname" . }}
+{{- $issuer := include "corfedo.workload.issuerRef" . | fromYaml }}
+{{- $certificates := include "corfedo.workload.certificates" . | fromYaml }}
+{{- range $name, $identity := include "corfedo.workload.profiles" . | fromYaml }}
+---
+# The workload certificate of the profile, which every pod of the profile mounts from the Secret. cert-manager replaces it
+# before it expires, with a new key each time, and the running pods read the replaced files.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $fullname }}-{{ $name }}-workload
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  secretName: {{ printf "%s-%s-workload" $fullname $name | quote }}
+  uris:
+    - {{ $identity.uri | quote }}
+  {{- with $identity.dnsNames }}
+  dnsNames:
+    {{- range $host := . }}
+    - {{ $host | quote }}
+    {{- end }}
+  {{- end }}
+  duration: {{ $certificates.duration | quote }}
+  {{- with $certificates.renewBefore }}
+  renewBefore: {{ . | quote }}
+  {{- end }}
+  # The platform signs with an ECDSA key on P-256 or an RSA key.
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    encoding: PKCS8
+    rotationPolicy: Always
+  usages:
+    {{- include "corfedo.workload.profileUsages" $root | nindent 4 }}
+  issuerRef:
+    name: {{ $issuer.name | quote }}
+    kind: {{ $issuer.kind | quote }}
+    group: {{ $issuer.group | quote }}
+{{- end }}

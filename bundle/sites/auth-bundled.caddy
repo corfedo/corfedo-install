@@ -1,0 +1,5 @@
+# The bundled account service (Keycloak) on auth.{workspace host}.
+auth.{$CORFEDO_HOST} {
+	tls {$CORFEDO_TLS}
+	reverse_proxy keycloak:8080
+}

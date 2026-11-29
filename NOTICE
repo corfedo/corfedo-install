@@ -1,0 +1,13 @@
+Corfedo installation
+Copyright 2026 Wojciech Wentland
+
+Licensed under Apache-2.0. The installation runs third-party software (Caddy,
+Keycloak, PostgreSQL) from their published container images under their own
+licenses. Corfedo names, logos and brand assets are reserved.
+
+The Corfedo Keycloak image (keycloak/Dockerfile) is the Keycloak image (Apache-2.0)
+with the Corfedo login theme. The theme incorporates React and React DOM (MIT),
+Keycloakify (MIT), tsafe (MIT), Lucide (ISC), class-variance-authority
+(Apache-2.0), clsx (MIT), tailwind-merge (MIT), Tailwind CSS base styles (MIT),
+and the Inter and JetBrains Mono fonts (SIL Open Font License 1.1). Their license
+texts are in the image at /licenses/corfedo-keycloak-theme.txt.

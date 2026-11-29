@@ -1,0 +1,79 @@
+# One workspace origin behind an Ingress; storage through the service accounts' cloud identity; Secrets under their
+# default names and the installation secrets the chart creates; the serving policy left as it is; one pool of search
+# nodes and one of indexers with the chart's sizes.
+image:
+  platform:
+    repository: registry.example.com/corfedo/corfedo-platform
+    tag: 0.1.0
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  engine:
+    repository: registry.example.com/corfedo/corfedo-search
+    tag: 0.1.0
+hosting:
+  mode: SingleTenant
+  publicOrigin: https://corfedo.example.com/
+  trustedProxies: [10.42.0.0/16]
+database:
+  host: postgres.example.com
+  maxConnections: 1000
+storage:
+  s3:
+    bucket: corfedo-example
+    region: eu-central-1
+    credentials: {name: ""}
+  budgetGiB: 200
+servingPolicy:
+  replicaCount: null
+  retentionSeconds: null
+ingress:
+  enabled: true
+  className: nginx
+  tls:
+    - secretName: corfedo-example-com-tls
+networkPolicy:
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ingress-nginx
+setup:
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/corfedo-setup
+toolbox:
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/corfedo-toolbox
+workload:
+  trustDomain: corfedo.example.com
+  trustBundle: {name: corfedo-workload-trust}
+  issuerRef: {name: corfedo-workload, kind: ClusterIssuer}
+search:
+  volume:
+    size: 8Gi
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/corfedo-search
+  storageCredentials: {name: ""}
+indexer:
+  volume:
+    size: 20Gi
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/corfedo-indexer
+  storageCredentials: {name: ""}
+roles:
+  control:
+    serviceAccount:
+      annotations:
+        eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/corfedo-control
+  worker:
+    replicas: 2
+    serviceAccount:
+      annotations:
+        eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/corfedo-worker
+  gateway:
+    replicas: 3
+    maxConnections: 96

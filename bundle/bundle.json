@@ -1,0 +1,21 @@
+{
+  "version": "0.1.0-dev.2",
+  "supportedStartingVersions": [],
+  "recoveryVolumes": ["postgres", "storage", "caddy"],
+  "steps": [
+    {"kind": "env.generate", "key": "POSTGRES_PASSWORD"},
+    {"kind": "env.generate", "key": "POSTGRES_RUNTIME_PASSWORD"},
+    {"kind": "env.generate", "key": "POSTGRES_AUTH_PASSWORD"},
+    {"kind": "env.generate", "key": "KEYCLOAK_DB_PASSWORD"},
+    {"kind": "env.remove", "key": "CORFEDO_STORAGE_ROOT_ID"},
+    {"kind": "env.add", "key": "CORFEDO_DATA_GENERATION", "value": "1"},
+    {"kind": "env.add", "key": "CORFEDO_ISSUER_EGRESS", "value": "AllowPrivateNetwork"},
+    {"kind": "env.add", "key": "CORFEDO_STORAGE_BUDGET_GIB", "value": "32"},
+    {"kind": "env.add", "key": "CORFEDO_STORAGE_HEADROOM_GIB", "value": "8"},
+    {"kind": "env.add", "key": "CORFEDO_MAXIMUM_BUILD_BYTES", "value": "2147483648"},
+    {"kind": "env.add", "key": "CORFEDO_ENGINE_LOG", "value": "info"},
+    {"kind": "platform.migrate"},
+    {"kind": "keycloak.migration", "id": "login-theme", "realm": "keycloak/migrations/login-theme.json"},
+    {"kind": "keycloak.migration", "id": "oauth-callback", "client": "keycloak/migrations/oauth-callback.json"}
+  ]
+}

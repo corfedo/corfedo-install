@@ -1,0 +1,40 @@
+{{- $root := . }}
+{{- range $name, $shape := include "corfedo.roles" . | fromYaml }}
+{{- $listeners := $shape.listeners | default list }}
+{{- if $listeners }}
+{{- $labels := dict "root" $root "component" $name }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "corfedo.fullname" $root }}-{{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+spec:
+  {{- if has "internal" $listeners }}
+  # Headless: callers resolve every pod and balance their calls over them.
+  clusterIP: None
+  {{- else }}
+  type: ClusterIP
+  {{- end }}
+  selector:
+    {{- include "corfedo.selectorLabels" $labels | nindent 4 }}
+  ports:
+    {{- if has "public" $listeners }}
+    - name: http
+      port: 8080
+      targetPort: http
+    {{- end }}
+    {{- if has "internal" $listeners }}
+    - name: internal
+      port: 8443
+      targetPort: internal
+    {{- end }}
+    {{- if has "engine" $listeners }}
+    - name: engine
+      port: 8444
+      targetPort: engine
+    {{- end }}
+{{- end }}
+{{- end }}

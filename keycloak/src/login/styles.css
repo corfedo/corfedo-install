@@ -1,0 +1,122 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+@import "../brand/corfedo-tokens.css";
+@source "../../node_modules/keycloakify/login";
+
+/* Dark mode follows the system setting, as the platform does without an explicit choice. */
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+/* The platform web UI's semantic roles over the brand tokens. */
+:root {
+  --background: var(--corfedo-background);
+  --foreground: var(--corfedo-on-surface);
+  --card: var(--corfedo-surface);
+  --muted: var(--corfedo-surface-container);
+  --muted-foreground: var(--corfedo-on-surface-variant);
+  --accent: color-mix(in oklab, var(--corfedo-on-surface) 6%, transparent);
+  --selected: color-mix(in oklab, var(--corfedo-primary) 16%, transparent);
+  --primary: var(--corfedo-primary);
+  --primary-foreground: var(--corfedo-on-primary);
+  --primary-container: var(--corfedo-primary-container);
+  --primary-container-foreground: var(--corfedo-on-primary-container);
+  --border: var(--corfedo-outline-variant);
+  --input: var(--corfedo-outline);
+  --ring: var(--corfedo-primary);
+  --danger: #a12424;
+  --danger-container: #fce8e6;
+  --warning: #7a4f00;
+  --warning-container: #fbebc8;
+  --success: #1e6b3a;
+  --success-container: #ddf1e2;
+  --info: #2b5c8a;
+  --info-container: #e0ecf8;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --selected: color-mix(in oklab, var(--corfedo-primary) 22%, transparent);
+    --danger: #ffb4ab;
+    --danger-container: #4a1f1c;
+    --warning: #f4c06a;
+    --warning-container: #3e2e10;
+    --success: #8fd6a0;
+    --success-container: #1c3a25;
+    --info: #a8cbef;
+    --info-container: #1c3046;
+    color-scheme: dark;
+  }
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", monospace;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-selected: var(--selected);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-danger: var(--danger);
+  --color-danger-container: var(--danger-container);
+  --color-warning: var(--warning);
+  --color-warning-container: var(--warning-container);
+  --color-success: var(--success);
+  --color-success-container: var(--success-container);
+  --color-info: var(--info);
+  --color-info-container: var(--info-container);
+  --text-code: 0.8125rem;
+  --text-code--line-height: 1.25rem;
+  --radius-xs: 0.25rem;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+}
+
+/* The platform's checkbox (components/ui/checkbox.tsx) drawn on a native input: input border, primary fill and a Lucide check. */
+@utility kc-check {
+  appearance: none; flex-shrink: 0; width: 1rem; height: 1rem; border: 1px solid var(--input); border-radius: 4px;
+  background: var(--card) center / 0.875rem no-repeat; cursor: pointer; transition: box-shadow 150ms ease-out;
+  &:checked { border-color: var(--primary); background-color: var(--primary);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E"); }
+  @media (prefers-color-scheme: dark) { &:checked {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23351525' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E"); } }
+  &:disabled { cursor: not-allowed; opacity: 0.5; }
+  &[aria-invalid="true"] { border-color: var(--danger); }
+}
+
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  html { @apply bg-background text-foreground font-sans antialiased; font-synthesis: none; }
+  body { @apply text-sm leading-6; }
+  ::selection { background: var(--primary-container); color: var(--primary-container-foreground); }
+  input, textarea { caret-color: var(--primary); }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  code, kbd, samp, pre, .font-mono { font-variant-ligatures: none; }
+  a { @apply text-primary underline-offset-4 hover:underline; }
+  /* Page parts Keycloakify renders without a class key. */
+  #kc-content .checkbox label { @apply flex items-center gap-2 text-sm; }
+  #kc-content .checkbox input { @apply kc-check; }
+  #kc-content form:not([class]) { @apply grid gap-4; }
+  #kc-content ol { @apply grid list-decimal gap-3 pl-5; }
+  #kc-content ul:not([class]) { @apply grid list-disc gap-1 pl-5; }
+  #kc-totp-settings br { display: none; }
+  #kc-content hr { @apply my-2 border-t; }
+  #kc-totp-secret-qr-code { @apply my-2 size-44 rounded-md border bg-white; }
+  #kc-totp-secret-key { @apply my-1 block font-mono text-code break-all; }
+  #kc-totp-supported-apps { @apply mt-1 list-disc text-muted-foreground; }
+  #kc-error-message .instruction, #kc-info-message .instruction { @apply text-muted-foreground; }
+  .required { @apply text-danger; }
+  /* Lucide eye, eye-off and chevron-right for buttons Keycloakify renders with an icon class. */
+  .kc-icon { @apply inline-block size-4 bg-current; mask: var(--icon) center / contain no-repeat; }
+  .kc-icon-eye { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E"); }
+  .kc-icon-eye-off { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49'/%3E%3Cpath d='M14.084 14.158a3 3 0 0 1-4.242-4.242'/%3E%3Cpath d='M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143'/%3E%3Cpath d='m2 2 20 20'/%3E%3C/svg%3E"); }
+  .kc-icon-chevron { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E"); }
+}

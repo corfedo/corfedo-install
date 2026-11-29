@@ -1,0 +1,85 @@
+{{- if .Values.ingress.enabled }}
+{{- $root := . }}
+{{- $fullname := include "corfedo.fullname" . }}
+{{- $hosting := .Values.hosting }}
+{{- $hosts := list }}
+{{- if eq ($hosting.mode | default "") "SingleTenant" }}
+{{- $hosts = list (urlParse ($hosting.publicOrigin | default "")).hostname }}
+{{- else }}
+{{- /* A workspace is one label below the base domain; the finder is the base domain, a reserved label below it or another host. */}}
+{{- $hosts = list (urlParse ($hosting.finderOrigin | default "")).hostname (printf "*.%s" $hosting.baseDomain) }}
+{{- end }}
+{{- range $host := $hosts }}
+{{- if not $host }}
+{{- fail "The Ingress takes its hosts from hosting: publicOrigin, or finderOrigin and baseDomain, must name a host." }}
+{{- end }}
+{{- end }}
+{{- /* With keycloak.enabled the Ingress also routes Keycloak's host, every path to Keycloak's HTTP port. */}}
+{{- $keycloak := "" }}
+{{- if (.Values.keycloak).enabled }}
+{{- $keycloak = (include "corfedo.keycloak.addresses" . | fromYaml).host }}
+{{- end }}
+{{- /* The public paths of each profile; a longer path precedes a shorter one and an exact one a prefix. */}}
+{{- $routes := list
+    (dict "path" "/oauth" "type" "Prefix" "profile" "issuer")
+    (dict "path" "/.well-known/oauth-authorization-server" "type" "Exact" "profile" "issuer")
+    (dict "path" "/.well-known/openid-configuration" "type" "Exact" "profile" "issuer")
+    (dict "path" "/api" "type" "Prefix" "profile" "api")
+    (dict "path" "/mcp" "type" "Prefix" "profile" "mcp")
+    (dict "path" "/.well-known/oauth-protected-resource" "type" "Prefix" "profile" "mcp")
+    (dict "path" "/scim" "type" "Prefix" "profile" "scim")
+    (dict "path" "/webhooks" "type" "Prefix" "profile" "webhooks")
+    (dict "path" "/" "type" "Prefix" "profile" "web") }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" (dict "root" $root "component" "ingress") | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- range $index, $certificate := . }}
+    - secretName: {{ tpl (required (printf "ingress.tls[%d].secretName is required: the name of an existing Secret." $index) $certificate.secretName) $root | quote }}
+      hosts:
+        {{- range $host := $certificate.hosts | default (compact (append $hosts $keycloak)) }}
+        - {{ $host | quote }}
+        {{- end }}
+    {{- end }}
+  {{- end }}
+  rules:
+    {{- range $host := $hosts }}
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          {{- range $route := $routes }}
+          - path: {{ $route.path }}
+            pathType: {{ $route.type }}
+            backend:
+              service:
+                name: {{ $fullname }}-{{ $route.profile }}
+                port:
+                  name: http
+          {{- end }}
+    {{- end }}
+    {{- with $keycloak }}
+    - host: {{ . | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "corfedo.keycloak.name" $root }}
+                port:
+                  name: http
+    {{- end }}
+{{- end }}

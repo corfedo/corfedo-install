@@ -1,0 +1,305 @@
+# A workspace per host under a base domain behind an Ingress with annotations and two certificates; public requests from
+# the load balancer's subnets; an S3-compatible store with a credentials Secret and a private certificate authority; a
+# serving policy; a database shared with an identity provider; installation secrets in Secrets of the operator's; one
+# Slack and two Teams apps; every per-profile, setup and toolbox setting used once; a pool of search nodes per zone and
+# indexers of two sizes, with storage credentials from Secrets and every per-pool setting used once.
+fullnameOverride: corfedo
+image:
+  platform:
+    repository: registry.example.com/corfedo/corfedo-platform
+    tag: 0.1.0
+  engine:
+    repository: registry.example.com/corfedo/corfedo-search
+    digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+    pullPolicy: Always
+imagePullSecrets:
+  - name: registry-credentials
+clusterDomain: cluster.example
+hosting:
+  mode: MultiTenant
+  baseDomain: corfedo.example.com
+  port: 8443
+  finderOrigin: https://app.corfedo.example.com:8443/
+  reservedSlugs: [status, www]
+  trustedProxies: [10.42.0.0/16, 192.0.2.10]
+database:
+  host: postgres.database.svc.cluster.example
+  port: 6432
+  name: corfedo_production
+  sslMode: Require
+  maxConnections: 800
+  reservedConnections: 5
+  otherConnections: 20
+  logins:
+    runtime:
+      username: runtime
+      password: {name: '{{ .Release.Name }}-postgres-runtime', key: password}
+secrets:
+  keyDirectory: {name: corfedo-secret-keys}
+  oauth:
+    keySet: {name: '{{ .Release.Name }}-oauth-keys', key: issuer-keys.json}
+    verificationKeySet: {name: '{{ .Release.Name }}-oauth-keys', key: issuer-verification.json}
+  setup: {name: corfedo-setup-secret, key: secret}
+storage:
+  s3:
+    bucket: corfedo
+    prefix: installations/example
+    region: us-east-1
+    serviceUrl: https://objects.example.com
+    forcePathStyle: true
+  budgetGiB: 500
+servingPolicy:
+  replicaCount: 2
+  retentionSeconds: 600
+ingress:
+  enabled: true
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "150"
+  tls:
+    - secretName: '{{ .Release.Name }}-finder-tls'
+      hosts: [app.corfedo.example.com]
+    - secretName: '{{ .Release.Name }}-workspaces-tls'
+      hosts: ["*.corfedo.example.com"]
+networkPolicy:
+  ingressFrom:
+    - ipBlock:
+        cidr: 10.42.0.0/16
+    - ipBlock:
+        cidr: 192.0.2.10/32
+setup:
+  backoffLimit: 30
+  resources:
+    limits: {memory: 1Gi}
+  env:
+    DOTNET_gcServer: "1"
+  extraEnv:
+    - name: HTTPS_PROXY
+      valueFrom:
+        configMapKeyRef: {name: egress, key: proxy}
+  podAnnotations:
+    example.com/purpose: setup
+  nodeSelector: {}
+  serviceAccount:
+    annotations:
+      example.com/identity: setup
+toolbox:
+  resources:
+    requests: {memory: 128Mi}
+  env:
+    CORFEDO_Identity__ApiKeys__MaximumActiveKeysPerActor: 20
+  extraVolumes:
+    - name: sign-in-secrets
+      secret:
+        secretName: corfedo-sign-in-connections
+  extraVolumeMounts:
+    - name: sign-in-secrets
+      mountPath: /etc/corfedo/sign-in-connections
+      readOnly: true
+  podAnnotations:
+    example.com/purpose: operator-commands
+  podLabels:
+    example.com/tier: operations
+  tolerations: []
+  affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          preference:
+            matchExpressions:
+              - key: example.com/pool
+                operator: In
+                values: [operations]
+  serviceAccount:
+    annotations:
+      example.com/identity: toolbox
+workload:
+  trustDomain: corfedo.example.com
+  trustBundle: {name: '{{ .Release.Name }}-trust', key: bundle.pem}
+  issuerRef: {name: corfedo-workload, kind: AWSPCAClusterIssuer, group: awspca.cert-manager.io}
+  certificates:
+    duration: 12h
+    renewBefore: 6h
+certificateAuthorities: {name: '{{ .Release.Name }}-private-authorities', key: authorities.pem}
+oauth:
+  clientMetadata:
+    enabled: false
+integrations:
+  slack:
+    apps:
+      - slackAppId: A0123456789
+        clientId: "1234567890.1234567890"
+        name: Corfedo
+        clientSecret: {name: corfedo-slack, key: client-secret}
+        signingSecret: {name: corfedo-slack, key: signing-secret}
+  teams:
+    apps:
+      - applicationId: 11111111-2222-3333-4444-555555555555
+        tenantId: 66666666-7777-8888-9999-000000000000
+        name: Corfedo
+        clientSecret: {name: corfedo-teams, key: client-secret}
+      - applicationId: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+        tenantId: 66666666-7777-8888-9999-000000000000
+        certificate: {name: corfedo-teams, key: certificate.pfx}
+        certificatePassword: {name: corfedo-teams, key: certificate-password}
+platform:
+  env:
+    DOTNET_gcServer: "0"
+  podAnnotations:
+    example.com/team: platform
+  podLabels:
+    example.com/tier: backend
+  nodeSelector:
+    kubernetes.io/arch: amd64
+  tolerations:
+    - key: dedicated
+      operator: Equal
+      value: corfedo
+      effect: NoSchedule
+  preStopSeconds: 40
+  terminationGracePeriodSeconds: 90
+roles:
+  web:
+    replicas: 2
+    strategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxSurge: 25%
+        maxUnavailable: 0
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/component: web
+  gateway:
+    replicas: 2
+    preStopSeconds: 65
+    terminationGracePeriodSeconds: 95
+    env:
+      CORFEDO_Identity__IssuerEgress__Mode: AllowPrivateNetwork
+      CORFEDO_Database__MaxConnections: 64
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 1
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: gateway
+  worker:
+    replicas: 0
+    strategy:
+      type: Recreate
+    tolerations: []
+    extraEnv:
+      - name: HTTPS_PROXY
+        valueFrom:
+          configMapKeyRef: {name: egress, key: proxy}
+    extraVolumes:
+      - name: scratch
+        emptyDir: {}
+    extraVolumeMounts:
+      - name: scratch
+        mountPath: /scratch
+  ai-scripts:
+    resources:
+      limits: {memory: 4Gi}
+    preStopSeconds: 0
+search:
+  replicas: 3
+  updateStrategy:
+    type: OnDelete
+  resources:
+    requests: {cpu: "4", memory: 8Gi}
+    limits: {memory: 8Gi}
+  volume:
+    storageClassName: fast
+    size: 100Gi
+    annotations:
+      example.com/volume: search
+  loads: 4
+  maxMemory: 6Gi
+  maxDisk: 80Gi
+  maxAssignments: 16384
+  computeSlots: 8
+  env:
+    CORFEDO_QUERY_THREADS: 4
+  podAnnotations:
+    example.com/team: search
+  tolerations:
+    - key: dedicated
+      operator: Equal
+      value: search
+      effect: NoSchedule
+  storageCredentials: {name: '{{ .Release.Name }}-search-bucket', key: reader.json}
+  pools:
+    default: null
+    zone-a:
+      zone: eu-central-1a
+      nodeSelector:
+        topology.kubernetes.io/zone: eu-central-1a
+    zone-b:
+      zone: eu-central-1b
+      replicas: 2
+      resources:
+        limits: {memory: 12Gi}
+      volume:
+        size: 214748364800
+      transfer: 536870912
+      maxMemory: 8589934592
+      maxDisk: 160G
+      env:
+        CORFEDO_MEMORY_HEADROOM_BYTES: 2147483648
+        CORFEDO_RPC_TIMEOUT_MS: 30000
+      podLabels:
+        example.com/tier: search
+      nodeSelector:
+        topology.kubernetes.io/zone: eu-central-1b
+      tolerations: []
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: search
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: search
+      terminationGracePeriodSeconds: 150
+indexer:
+  volume:
+    size: 50Gi
+  repositoryCache:
+    maxSize: 20Gi
+    minFreeDisk: 10Gi
+  serviceAccount:
+    annotations:
+      example.com/identity: indexer
+  pools:
+    default:
+      replicas: 2
+    large:
+      updateStrategy:
+        rollingUpdate:
+          partition: 1
+      resources:
+        requests: {memory: 4608Mi}
+        limits: {memory: 4608Mi}
+      volume:
+        storageClassName: bulk
+        annotations:
+          localdisk.csi.acstor.io/accept-ephemeral-storage: "true"
+      slots: 2
+      maxBuildMemory: 4Gi
+      gitTimeoutSeconds: 900
+      repositoryCache: {}
+      env:
+        CORFEDO_SHUTDOWN_MS: 60000
+      terminationGracePeriodSeconds: 90

@@ -1,0 +1,217 @@
+{{- if (.Values.postgresql).enabled }}
+{{- $root := . }}
+{{- $postgresql := .Values.postgresql }}
+{{- $database := .Values.database }}
+{{- $name := include "corfedo.postgresql.name" . }}
+{{- $labels := dict "root" $root "component" "postgresql" }}
+{{- $secrets := include "corfedo.postgresql.secretsPath" . }}
+{{- $initial := include "corfedo.postgresql.initial" . | fromYaml }}
+{{- /* The password files of the six logins, from the Secret keys the profiles and the setup Job mount. */}}
+{{- $logins := dict }}
+{{- range $login, $username := $initial.logins }}
+{{- $_ := set $logins $login $login }}
+{{- end }}
+{{- $files := (include "corfedo.platform.secretFiles" (dict "root" $root "name" "postgresql" "shape" (dict "logins" $logins)) | fromYaml).files }}
+{{- $superuser := ($postgresql.superuser).password | default dict }}
+{{- if kindIs "invalid" $database.maxConnections }}
+{{- fail "database.maxConnections is required: the PostgreSQL server's max_connections." }}
+{{- end }}
+{{- if not (kindIs "bool" $postgresql.jit) }}
+{{- fail "postgresql.jit is required: true or false." }}
+{{- end }}
+---
+# The statements of the server's first start.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-init
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+data:
+  init.sql: |
+    {{- .Files.Get "files/postgresql-init.sql" | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "corfedo.selectorLabels" $labels | nindent 4 }}
+  ports:
+    - name: postgresql
+      port: {{ include "corfedo.postgresql.port" . }}
+      targetPort: postgresql
+---
+# One server without replication, failover or backup, for evaluation and tests.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: {{ $name }}
+  # The data outlives the release: the claim stays when the StatefulSet is deleted.
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      {{- include "corfedo.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "corfedo.selectorLabels" $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The pod's pause process is PID 1 and reaps the processes of a readiness probe that the kubelet abandons. In the
+      # server's own process namespace they would become children of the postmaster, which treats the exit of a child it
+      # did not start as a crash and restarts the server, dropping every connection.
+      shareProcessNamespace: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The user and group postgres of the image; the data volume and the password files are accessible through the group.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgresql
+          image: {{ include "corfedo.postgresql.image" . }}
+          imagePullPolicy: {{ ($postgresql.image).pullPolicy }}
+          args:
+            - postgres
+            - -c
+            - {{ printf "max_connections=%d" (int $database.maxConnections) | quote }}
+            - -c
+            - {{ printf "superuser_reserved_connections=%d" (int $database.reservedConnections) | quote }}
+            - -c
+            - {{ printf "shared_buffers=%v" (required "postgresql.sharedBuffers is required: the server's shared_buffers." $postgresql.sharedBuffers) | quote }}
+            - -c
+            - {{ printf "work_mem=%v" (required "postgresql.workMem is required: the server's work_mem." $postgresql.workMem) | quote }}
+            - -c
+            - {{ printf "jit=%s" ($postgresql.jit | ternary "on" "off") | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            # The image reads the superuser's password from the file when it creates the data directory.
+            - name: POSTGRES_PASSWORD_FILE
+              value: {{ printf "%s/superuser" $secrets | quote }}
+            # initdb's own rules for the loopback addresses ask for the password as the image's rule for every other
+            # address does, so a connection forwarded to the pod is no superuser without it. The Unix socket inside the
+            # container, which the first start and the readiness probe use, takes none.
+            - name: POSTGRES_INITDB_ARGS
+              value: "--auth-host=scram-sha-256"
+            # What the first start creates (init.sql): the database, and each login under its username with the password of
+            # the file of its name in the directory.
+            - name: INIT_DATABASE
+              value: {{ $initial.database | quote }}
+            - name: INIT_LOGIN_PASSWORDS
+              value: {{ printf "%s/logins" $secrets | quote }}
+            {{- range $login, $username := $initial.logins }}
+            - name: {{ printf "INIT_LOGIN_%s" (upper $login) }}
+              value: {{ $username | quote }}
+            {{- end }}
+            # Keycloak's login and database, which the first start creates with keycloak.enabled; empty without it.
+            - name: INIT_LOGIN_KEYCLOAK
+              value: {{ $initial.keycloak.username | default "" | quote }}
+            - name: INIT_KEYCLOAK_DATABASE
+              value: {{ $initial.keycloak.database | default "" | quote }}
+          ports:
+            - name: postgresql
+              containerPort: {{ include "corfedo.postgresql.port" . }}
+          # Ready when the server accepts connections over TCP, which the server of the first start does not, and the
+          # deployment's database answers a query over the Unix socket. The first start creates that database last, so a
+          # volume whose first start stopped midway, which the image does not repeat, stays not ready.
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - {{ printf "pg_isready --quiet --host localhost --port %s && PGDATABASE=\"$INIT_DATABASE\" psql --no-psqlrc --no-password --quiet --username %s --command 'SELECT 1' >/dev/null" (include "corfedo.postgresql.port" .) (include "corfedo.postgresql.superuser" .) | quote }}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          {{- with $postgresql.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: secrets
+              mountPath: {{ $secrets }}
+              readOnly: true
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+            - name: shared-memory
+              mountPath: /dev/shm
+      volumes:
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ tpl (required "postgresql.superuser.password.name is required: the name of an existing Secret." $superuser.name) $root | quote }}
+                  items:
+                    - key: {{ required "postgresql.superuser.password.key is required: the key of the Secret that holds the value." $superuser.key | toString | quote }}
+                      path: superuser
+              {{- range $file := $files }}
+              - secret:
+                  name: {{ $file.secret | quote }}
+                  items:
+                    - key: {{ $file.key | quote }}
+                      path: {{ printf "logins/%s" (base $file.path) | quote }}
+              {{- end }}
+              {{- if $initial.keycloak }}
+              {{- include "corfedo.keycloak.secretSource" (dict "root" $root "value" "keycloak.database.password" "reference" (.Values.keycloak.database).password "path" "logins/keycloak") | nindent 14 }}
+              {{- end }}
+        - name: init
+          configMap:
+            name: {{ $name }}-init
+        # Parallel queries allocate their shared memory here.
+        - name: shared-memory
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ required "postgresql.sharedMemory is required: the size of the server's shared memory." $postgresql.sharedMemory | quote }}
+      {{- with $postgresql.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $postgresql.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $postgresql.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with ($postgresql.volume).storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ required "postgresql.volume.size is required: the size of the PostgreSQL server's volume." ($postgresql.volume).size | quote }}
+{{- end }}

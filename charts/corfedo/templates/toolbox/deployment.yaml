@@ -1,0 +1,158 @@
+{{- if (.Values.toolbox).enabled }}
+{{- $root := . }}
+{{- $name := include "corfedo.toolbox.name" . }}
+{{- $labels := dict "root" $root "component" "toolbox" }}
+{{- $settings := include "corfedo.platform.settings" (dict "root" $root "name" "toolbox" "shape" (dict) "own" .Values.toolbox) | fromYaml }}
+{{- $files := (include "corfedo.platform.secretFiles" (dict "root" $root "name" "toolbox" "shape" (dict "logins" (dict "Migration" "migrator") "storage" true)) | fromYaml).files }}
+{{- $authorities := .Values.certificateAuthorities | default dict }}
+{{- /* What the operator commands read from their environment: the deployment login, the public addressing and the secret key directory. */}}
+{{- $generated := include "corfedo.operator.environment" (dict "root" $root "files" $files) | fromYaml }}
+{{- range $setting, $value := include "corfedo.platform.hosting" (dict "root" $root) | fromYaml }}
+{{- $_ := set $generated (printf "CORFEDO_%s" $setting) $value }}
+{{- end }}
+{{- $_ := set $generated "CORFEDO_Secrets__KeyDirectory" "/etc/corfedo/keys" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+  {{- with $settings.serviceAccountAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+# The configuration file of artifact-storage status, which names the shared storage as the profiles that use it are given
+# it. A command reads the file when it starts, and the kubelet replaces a changed file in the running pod.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+data:
+  artifact-storage.json: |
+    {{- dict "Storage" (include "corfedo.operator.storage" (dict "root" $root "files" $files) | fromYaml) | toPrettyJson | nindent 4 }}
+---
+# Runs no profile: the pod waits, and an operator command runs in it with kubectl exec, with the container's environment
+# and files. The Deployment is outside the platform group, which an upgrade stops, and its pod has no workload
+# certificate, because no operator command calls another process of the deployment.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "corfedo.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- merge (include "corfedo.selectorLabels" $labels | fromYaml) $settings.podLabels | toYaml | nindent 8 }}
+      {{- with $settings.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      # Service variables of Services named after the release would fall under the CORFEDO_ configuration prefix.
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The user and group of the platform image; secret files are readable through the group.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: toolbox
+          image: {{ include "corfedo.platform.image" . }}
+          imagePullPolicy: {{ .Values.image.platform.pullPolicy }}
+          # Waits instead of the image's process. tini passes the kubelet's SIGTERM on to sleep, which ends at once, and
+          # a command that still runs ends with the container.
+          command: [tini, --, sleep, infinity]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            {{- include "corfedo.environment" (dict "owner" "toolbox" "variables" (concat (list $generated) $settings.env) "extraEnv" $settings.extraEnv) | nindent 12 }}
+          {{- with $settings.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: secrets
+              mountPath: {{ include "corfedo.platform.secretsPath" . }}
+              readOnly: true
+            - name: keys
+              mountPath: /etc/corfedo/keys
+              readOnly: true
+            - name: configuration
+              mountPath: {{ include "corfedo.toolbox.configurationPath" . }}
+              readOnly: true
+            {{- if $authorities.name }}
+            - name: certificate-authorities
+              mountPath: /etc/corfedo/certificate-authorities
+              readOnly: true
+            {{- end }}
+            {{- with $settings.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        # Mounted as directories, so a replaced Secret or ConfigMap reaches the files without a restart.
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- range $file := $files }}
+              - secret:
+                  name: {{ $file.secret | quote }}
+                  items:
+                    - key: {{ $file.key | quote }}
+                      path: {{ $file.path | quote }}
+              {{- end }}
+        - name: keys
+          secret:
+            secretName: {{ (include "corfedo.installationSecrets" . | fromYaml).keyDirectory.name | quote }}
+            defaultMode: 0440
+        - name: configuration
+          configMap:
+            name: {{ $name }}
+        {{- if $authorities.name }}
+        - name: certificate-authorities
+          configMap:
+            name: {{ tpl $authorities.name . | quote }}
+            items:
+              - key: {{ required "certificateAuthorities.key is required: the key of the ConfigMap that holds the certificates." $authorities.key | quote }}
+                path: ca.crt
+        {{- end }}
+        {{- with $settings.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $settings.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $settings.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $settings.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -1,0 +1,61 @@
+# An evaluation installation: the chart's own PostgreSQL server and Keycloak, Secrets under their default names and the
+# installation secrets the chart creates, one workspace origin behind an Ingress, an S3-compatible store, and the
+# chart's defaults elsewhere: two search nodes that serve two copies of each repository, and one indexer.
+image:
+  platform:
+    repository: registry.example.com/corfedo/corfedo-platform
+    tag: 0.1.0
+  engine:
+    repository: registry.example.com/corfedo/corfedo-search
+    tag: 0.1.0
+hosting:
+  mode: SingleTenant
+  publicOrigin: https://corfedo.example.com/
+  trustedProxies: [10.42.0.0/16]
+database:
+  maxConnections: 700
+postgresql:
+  enabled: true
+  volume:
+    size: 20Gi
+keycloak:
+  enabled: true
+  image:
+    repository: registry.example.com/corfedo/corfedo-keycloak
+    tag: 0.1.0
+  host: auth.corfedo.example.com
+  firstUser:
+    email: administrator@example.com
+# Inside the cluster auth.corfedo.example.com resolves to the ingress controller's internal address.
+issuerEgress:
+  mode: AllowPrivateNetwork
+storage:
+  s3:
+    bucket: corfedo
+    region: us-east-1
+    serviceUrl: https://objects.example.com
+    forcePathStyle: true
+  budgetGiB: 100
+ingress:
+  enabled: true
+  className: nginx
+  tls:
+    - secretName: corfedo-example-com-tls
+networkPolicy:
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ingress-nginx
+workload:
+  trustDomain: corfedo.example.com
+  trustBundle: {name: corfedo-workload-trust}
+  issuerRef: {name: corfedo-workload, kind: ClusterIssuer}
+search:
+  volume:
+    size: 8Gi
+indexer:
+  volume:
+    size: 20Gi

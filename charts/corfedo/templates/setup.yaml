@@ -1,0 +1,71 @@
+{{- $root := . }}
+{{- $name := printf "%s-setup" (include "corfedo.fullname" .) }}
+{{- $labels := dict "root" $root "component" "setup" }}
+{{- $settings := include "corfedo.platform.settings" (dict "root" $root "name" "setup" "shape" (dict) "own" .Values.setup) | fromYaml }}
+{{- $files := (include "corfedo.platform.secretFiles" (dict "root" $root "name" "setup" "shape" (dict "logins" (dict "Migration" "migrator") "storage" true)) | fromYaml).files }}
+{{- $configuration := include "corfedo.setup.configuration" (dict "root" $root "files" $files) | fromYaml }}
+{{- $template := include "corfedo.setup.podTemplate" (dict "root" $root "settings" $settings "files" $files "configuration" $configuration) }}
+{{- /*
+A first installation creates the three objects with the release. A Job's pod template cannot change, so there the Job's
+name ends with a hash of the pod template and of the configuration files, and a change of either gives a new Job.
+
+An upgrade runs the three objects as hooks before any other object changes, the ServiceAccount and the configuration
+before the Job, under names that do not change: each upgrade first removes what an earlier one left, so a release has one
+hook Job, also when an upgrade that timed out is repeated with other values. The hooks are removed once the Job has
+completed; after a failure they stay until the next upgrade.
+*/}}
+{{- if kindIs "invalid" (.Values.setup).backoffLimit }}
+{{- fail "setup.backoffLimit is required: the failed runs of a command before the Job fails." }}
+{{- end }}
+{{- $hook := dict }}
+{{- $jobHook := dict }}
+{{- if not .Release.IsInstall }}
+{{- $hook = dict "helm.sh/hook" "pre-upgrade" "helm.sh/hook-weight" "-5" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- $jobHook = merge (dict "helm.sh/hook-weight" "0") $hook }}
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+  {{- with merge (deepCopy $hook) $settings.serviceAccountAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+  {{- with $hook }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  {{- range $file, $content := $configuration }}
+  {{ $file }}: |
+    {{- $content | nindent 4 }}
+  {{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}{{ if .Release.IsInstall }}-{{ printf "%s\n%s" $template (toJson $configuration) | sha256sum | trunc 8 }}{{ end }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+    {{- include "corfedo.setup.jobLabel" $root | nindent 4 }}
+  {{- with $jobHook }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  backoffLimit: {{ .Values.setup.backoffLimit | int }}
+  template:
+    {{- $template | nindent 4 }}

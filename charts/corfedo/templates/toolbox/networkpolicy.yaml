@@ -1,0 +1,18 @@
+{{- if and (.Values.toolbox).enabled .Values.networkPolicy.enabled }}
+{{- $labels := dict "root" . "component" "toolbox" }}
+---
+# The toolbox has no listener.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "corfedo.toolbox.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "corfedo.selectorLabels" $labels | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress: []
+{{- end }}

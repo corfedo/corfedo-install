@@ -1,0 +1,265 @@
+{{- $root := . }}
+{{- $authorities := .Values.certificateAuthorities | default dict }}
+{{- range $kind := list "indexer" "search" }}
+{{- $pools := (index $root.Values $kind).pools | default dict }}
+{{- range $pool := keys $pools | sortAlpha }}
+{{- if not (kindIs "invalid" (index $pools $pool)) }}
+{{- $path := printf "%s.pools.%s" $kind $pool }}
+{{- $name := include "corfedo.engine.poolName" (dict "root" $root "kind" $kind "pool" $pool) }}
+{{- $settings := include "corfedo.engine.settings" (dict "root" $root "kind" $kind "pool" $pool) | fromYaml }}
+{{- $credentials := include "corfedo.engine.storageCredentials" (dict "root" $root "kind" $kind) | fromYaml }}
+{{- $generated := include "corfedo.engine.environment" (dict "root" $root "kind" $kind "pool" $pool "name" $name "settings" $settings "credentials" $credentials) | fromYaml }}
+{{- $labels := dict "root" $root "component" $kind }}
+{{- $poolLabels := include "corfedo.engine.poolLabels" (dict "root" $root "kind" $kind "pool" $pool) | fromYaml }}
+{{- $issuer := include "corfedo.workload.issuerRef" $root | fromYaml }}
+{{- $certificates := include "corfedo.workload.certificates" $root | fromYaml }}
+{{- $bundle := $root.Values.workload.trustBundle | default dict }}
+{{- /* The address a pod of the pool has under the pool's Service; the certificate driver replaces ${POD_NAME}. */}}
+{{- $host := printf "${POD_NAME}.%s.%s.svc.%s" $name $root.Release.Namespace $root.Values.clusterDomain }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+    corfedo.ai/pool: {{ $pool | quote }}
+spec:
+  replicas: {{ include "corfedo.engine.number" (dict "value" $settings.replicas "name" (printf "%s.replicas" $path)) }}
+  {{- if eq $kind "search" }}
+  # The pool's Service, under which each pod has the DNS name it advertises.
+  {{- else }}
+  # Names no Service: an indexer has no listener.
+  {{- end }}
+  serviceName: {{ $name }}
+  # Pods start together.
+  podManagementPolicy: Parallel
+  {{- with $settings.updateStrategy }}
+  # The update of this pool alone, whatever other pools do: RollingUpdate replaces one pod at a time and waits until it
+  # is ready, OnDelete replaces a pod when it is deleted.
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if eq $kind "search" }}
+  # Longer than one period of the readiness probe, so that a pod whose readiness is from the node's previous run, which
+  # the next probe withdraws, does not count as updated.
+  minReadySeconds: 20
+  {{- end }}
+  # A node finds its cache again after the pool was scaled down or removed.
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      {{- toYaml $poolLabels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- merge (deepCopy $poolLabels) $settings.podLabels | toYaml | nindent 8 }}
+      {{- with $settings.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "corfedo.fullname" $root }}-{{ $kind }}
+      automountServiceAccountToken: false
+      # The engine refuses a CORFEDO_ variable it does not read, which the Service variables of a release named corfedo are.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $settings.terminationGracePeriodSeconds | int }}
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The user and group of the engine image; the data volume, the certificate and the secret files are accessible
+      # through the group.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        # The volume's files keep the ownership the node gave them, so a start does not walk the whole cache.
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: engine
+          image: {{ include "corfedo.engine.image" $root }}
+          imagePullPolicy: {{ $root.Values.image.engine.pullPolicy }}
+          args: [{{ $kind }}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            {{- if eq $kind "search" }}
+            # First, because the advertised endpoint refers to it.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
+            {{- include "corfedo.environment" (dict "owner" $path "variables" (list $generated $settings.env) "extraEnv" (list)) | nindent 12 }}
+          {{- if eq $kind "search" }}
+          ports:
+            - name: search
+              containerPort: {{ include "corfedo.engine.searchPort" $root }}
+          # Ready once the node is registered with Control and the loads of its first assignments have ended. It gates the
+          # pool's rolling update and evictions, not requests: Gateways route by what Control knows of the node. The node
+          # has no startup or liveness probe, because loading a whole cache takes long and a restart repairs neither that
+          # nor an unreachable Control.
+          readinessProbe:
+            exec:
+              command: [corfedo-engine, ready, --loaded]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 1
+          {{- else }}
+          # Ready while the indexer is registered with Control. It has no startup or liveness probe: a restart does not
+          # repair an unreachable Control.
+          readinessProbe:
+            exec:
+              command: [corfedo-engine, ready]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          {{- end }}
+          {{- with $settings.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/corfedo
+            - name: identity
+              mountPath: /etc/corfedo/identity
+              readOnly: true
+            - name: trust
+              mountPath: /etc/corfedo/trust
+              readOnly: true
+            {{- if $credentials }}
+            - name: secrets
+              mountPath: {{ include "corfedo.platform.secretsPath" $root }}
+              readOnly: true
+            {{- end }}
+            {{- if $authorities.name }}
+            - name: certificate-authorities
+              mountPath: /etc/corfedo/certificate-authorities
+              readOnly: true
+            {{- end }}
+      volumes:
+        # The pod's own certificate and key, which the driver requests as the pod's ServiceAccount and renews in place.
+        - name: identity
+          csi:
+            driver: csi.cert-manager.io
+            readOnly: true
+            volumeAttributes:
+              csi.cert-manager.io/issuer-name: {{ $issuer.name | quote }}
+              csi.cert-manager.io/issuer-kind: {{ $issuer.kind | quote }}
+              csi.cert-manager.io/issuer-group: {{ $issuer.group | quote }}
+              csi.cert-manager.io/uri-sans: {{ printf "spiffe://%s/engine/%s/${POD_NAME}" (include "corfedo.workload.trustDomain" $root) $kind | quote }}
+              {{- if eq $kind "search" }}
+              csi.cert-manager.io/dns-names: {{ $host | quote }}
+              {{- end }}
+              csi.cert-manager.io/key-usages: {{ include "corfedo.engine.certificateUsages" $root | fromYamlArray | join "," | quote }}
+              csi.cert-manager.io/duration: {{ $certificates.duration | quote }}
+              {{- with $certificates.renewBefore }}
+              csi.cert-manager.io/renew-before: {{ . | quote }}
+              {{- end }}
+              csi.cert-manager.io/fs-group: "10001"
+        # Mounted as a directory, so a replaced bundle reaches the file without a restart.
+        - name: trust
+          configMap:
+            name: {{ tpl (required "workload.trustBundle.name is required: the ConfigMap that holds the trusted certificate authorities." $bundle.name) $root | quote }}
+            items:
+              - key: {{ required "workload.trustBundle.key is required." $bundle.key | quote }}
+                path: ca.crt
+        {{- if $credentials }}
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ $credentials.secret | quote }}
+                  items:
+                    - key: {{ $credentials.key | quote }}
+                      path: storage/credentials.json
+        {{- end }}
+        {{- if $authorities.name }}
+        - name: certificate-authorities
+          configMap:
+            name: {{ tpl $authorities.name $root | quote }}
+            items:
+              - key: {{ required "certificateAuthorities.key is required: the key of the ConfigMap that holds the certificates." $authorities.key | quote }}
+                path: ca.crt
+        {{- end }}
+      {{- with $settings.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $settings.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $settings.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $settings.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        {{- with ($settings.volume).annotations }}
+        annotations:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with ($settings.volume).storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            {{- $size := ($settings.volume).size }}
+            storage: {{ kindIs "string" $size | ternary $size (include "corfedo.bytes" (dict "value" $size "name" (printf "%s.volume.size" $path))) | quote }}
+{{- if eq $kind "search" }}
+---
+# Headless, so every pod has a DNS name of its own. It lists pods that are not ready too: a Gateway dials the node Control
+# routes it to, whatever the pod's readiness.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+    corfedo.ai/pool: {{ $pool | quote }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- toYaml $poolLabels | nindent 4 }}
+  ports:
+    - name: search
+      port: {{ include "corfedo.engine.searchPort" $root }}
+      targetPort: search
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+    corfedo.ai/pool: {{ $pool | quote }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- toYaml $poolLabels | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

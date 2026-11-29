@@ -1,0 +1,10 @@
+# Values files of the chart's own checks.
+ci/
+.DS_Store
+.git/
+.gitignore
+*.swp
+*.bak
+*.tmp
+*.orig
+*~

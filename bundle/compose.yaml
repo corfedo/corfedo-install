@@ -1,0 +1,272 @@
+# A Corfedo installation: PostgreSQL, the platform (one combined host), an engine indexer and search node, Caddy in front of
+# the platform and the bundled Keycloak. The installer runs it from releases/<version> with the installation's .env and
+# release.env; values come from those files, optional parts are the profiles `caddy` and `keycloak`. See docs/operator.md.
+# Local changes belong in compose.override.yaml next to .env, which the installer passes to Compose when it exists.
+x-database: &database Host=postgres;GSS Encryption Mode=Disable;Database=corfedo;Timeout=5
+# The installation's hosting and trust, read by the platform and by the deployment commands.
+x-installation-environment: &installation-environment
+  CORFEDO_Hosting__Mode: SingleTenant
+  CORFEDO_Hosting__PublicOrigin: ${CORFEDO_ORIGIN:?Run the installer}/
+  # Caddy, or the administrator's own proxy, is the only trusted proxy.
+  CORFEDO_Hosting__TrustedProxies__0: ${CORFEDO_PROXY_ADDRESS:?Run the installer}
+  # The trust file holds the workload CA and the browser-facing CA when it is private; public roots stay trusted.
+  SSL_CERT_FILE: /certs/trust.crt
+  SSL_CERT_DIR: /etc/ssl/certs
+x-runtime-environment: &runtime-environment
+  <<: *installation-environment
+  # Longer than the longest unary operation budget of the combined roles.
+  CORFEDO_Invocation__MaximumUnaryLifetime: "00:02:10"
+  CORFEDO_Identity__IssuerEgress__Mode: ${CORFEDO_ISSUER_EGRESS:-AllowPrivateNetwork}
+  # How long the audit log is kept, for example 30.00:00:00; empty keeps it indefinitely.
+  CORFEDO_Audit__Retention: ${CORFEDO_AUDIT_RETENTION:-}
+  CORFEDO_ConnectionStrings__Corfedo: Host=postgres;GSS Encryption Mode=Disable;Database=corfedo;Username=corfedo_runtime;Password=${POSTGRES_RUNTIME_PASSWORD:?Run the installer};Timeout=5;Command Timeout=30
+x-migrator-connection: &migrator-connection Host=postgres;GSS Encryption Mode=Disable;Database=corfedo;Username=corfedo_migrator;Password=${POSTGRES_PASSWORD:?Run the installer};Timeout=5;Command Timeout=300
+x-artifact-environment: &artifact-environment
+  CORFEDO_Storage__Driver: Disk
+  CORFEDO_Storage__Disk__Root: /storage
+  CORFEDO_Indexing__Artifacts__MaximumBuildBytes: ${CORFEDO_MAXIMUM_BUILD_BYTES:-2147483648}
+x-platform: &platform
+  image: ${CORFEDO_PLATFORM_IMAGE:?Run the installer}
+  restart: unless-stopped
+  environment: *runtime-environment
+  networks: [corfedo]
+x-setup: &setup
+  <<: *platform
+  profiles: [setup]
+  restart: "no"
+  environment:
+    <<: *installation-environment
+    CORFEDO_ConnectionStrings__Migration: *migrator-connection
+    CORFEDO_Secrets__KeyDirectory: /secrets/keys
+    # The combined host's issuer and API roles need the union of their grants on both connections.
+    CORFEDO_Database__Grants__Runtime: corfedo_runtime
+    CORFEDO_Database__Grants__Authentication: corfedo_authentication
+    CORFEDO_Database__Grants__OAuthIssuer: corfedo_runtime,corfedo_authentication
+    CORFEDO_Database__Grants__OAuthValidation: corfedo_runtime
+  volumes:
+    - ../../generated/keys:/secrets/keys:ro
+    - ../../generated/setup:/setup
+    - ../../generated/trust.crt:/certs/trust.crt:ro
+    - storage:/storage
+  depends_on:
+    postgres: {condition: service_healthy}
+x-engine: &engine
+  image: ${CORFEDO_ENGINE_IMAGE:?Run the installer}
+  restart: unless-stopped
+  # A node reads its configuration from CORFEDO_ variables: the fixed ones are set here and per service, and the installer
+  # writes the ones it computes (the platform IDs the node accepts, the search node's memory) to the service's env_file.
+  environment: &engine-environment
+    # The platform is trusted through the trust bundle; public roots (Git, S3) come from the image's certificate directory.
+    SSL_CERT_DIR: /etc/ssl/certs
+    CORFEDO_LOG: ${CORFEDO_ENGINE_LOG:-info}
+    CORFEDO_PLATFORM_ENDPOINT: https://platform:8444/
+    # The node's workload certificate, its key and the workload CA are in its configuration directory.
+    CORFEDO_IDENTITY_CERTIFICATE: /etc/corfedo/identity.crt
+    CORFEDO_IDENTITY_KEY: /etc/corfedo/identity.key
+    CORFEDO_TRUST_BUNDLE: /etc/corfedo/ca.crt
+    CORFEDO_DATA_DIR: /var/lib/corfedo
+    CORFEDO_STORAGE_BACKENDS: shared
+    CORFEDO_STORAGE_SHARED_KIND: local
+    CORFEDO_STORAGE_SHARED_ROOT: /storage
+  # Ready while registered with the platform, with a certificate that chains to the workload CA, and while no certificate is
+  # expired, not yet valid or unreadable. Failed checks within start_period don't count, and the first success ends it; after
+  # that, three failures 10 s apart make a service unhealthy, so `install.sh status` reports Not ready about 30 s after a service
+  # stops being ready. The platform and Keycloak use the same timing. The check reads the readiness that the node publishes in
+  # its CORFEDO_DATA_DIR.
+  healthcheck:
+    test: [CMD, corfedo-engine, ready]
+    interval: 10s
+    timeout: 5s
+    retries: 3
+    start_period: 300s
+  depends_on:
+    platform: {condition: service_healthy}
+  networks: [corfedo]
+services:
+  postgres:
+    image: ${CORFEDO_POSTGRES_IMAGE:?Run the installer}
+    # Connections: the platform's budget (80) + Keycloak's pool (20) + PostgreSQL's reserved connections (3) + room for the
+    # deployment commands and administration. The platform's statements are short, so JIT compilation costs more than it
+    # saves. 8 MB per sort or hash keeps the platform's aggregates in memory; larger values made the read model rebuilds
+    # slower. A parallel hash join takes up to work_mem × 2 × (workers + 1) of /dev/shm; 512m holds about ten at once.
+    command:
+      - postgres
+      - -c
+      - max_connections=${CORFEDO_POSTGRES_MAX_CONNECTIONS:-120}
+      - -c
+      - shared_buffers=${CORFEDO_POSTGRES_SHARED_BUFFERS:-512MB}
+      - -c
+      - work_mem=8MB
+      - -c
+      - jit=off
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: corfedo_migrator
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: corfedo
+    shm_size: 512m
+    volumes: ["postgres:/var/lib/postgresql"]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U corfedo_migrator -d corfedo]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    networks: [corfedo]
+  # Runs the platform's deployment commands: migrate, artifact-storage, describe-engine-callers and engine-node.
+  platform-setup:
+    <<: *setup
+  platform:
+    <<: *platform
+    command: [serve, --profile, combined]
+    # A running container keeps the trust file it started with; the installer passes the file's digest, so Compose
+    # recreates the platform whenever the file changed, also on the run after one that failed.
+    labels:
+      ai.corfedo.trust-digest: ${CORFEDO_TRUST_DIGEST:-}
+    # Longer than the platform's shutdown timeout, so running work ends or is given back before the container is killed.
+    stop_grace_period: 30s
+    environment:
+      <<: [*runtime-environment, *artifact-environment]
+      CORFEDO_ConnectionStrings__Authentication: Host=postgres;GSS Encryption Mode=Disable;Database=corfedo;Username=corfedo_authentication;Password=${POSTGRES_AUTH_PASSWORD:?Run the installer};Timeout=5;Command Timeout=15
+      CORFEDO_Secrets__KeyDirectory: /secrets/keys
+      CORFEDO_Browser__Https__Port: 8081
+      CORFEDO_Browser__Https__Certificate: /certs/platform.crt
+      CORFEDO_Browser__Https__Key: /certs/platform.key
+      CORFEDO_Access__Setup__SecretFile: /secrets/setup-secret
+      # Empty without the bundled account service; /setup then offers only the provider templates.
+      CORFEDO_Access__Setup__BundledProvider__Issuer: ${CORFEDO_BUNDLED_ISSUER:-}
+      CORFEDO_Access__Setup__BundledProvider__ClientId: ${CORFEDO_BUNDLED_CLIENT_ID:-}
+      CORFEDO_Access__Setup__BundledProvider__ClientSecretFile: ${CORFEDO_BUNDLED_CLIENT_SECRET_FILE:-}
+      # Clients sign in with Client ID Metadata Document URLs, which the issuer fetches over the internet.
+      CORFEDO_Identity__OAuth__ClientMetadata__Enabled: "true"
+      CORFEDO_Identity__OAuth__KeySetFile: /secrets/oauth/keys.json
+      # The engine listener and the internal listener of the Gateway and AI API serve the platform's workload certificate, whose
+      # SPIFFE ID spiffe://corfedo.local/profile/combined names the profile it serves.
+      CORFEDO_Kestrel__Endpoints__engine__Url: https://+:8444
+      CORFEDO_Kestrel__Endpoints__internal__Url: https://+:8443
+      CORFEDO_Workload__TrustDomain: corfedo.local
+      CORFEDO_Workload__CertificateAuthorities: /certs/workload-ca.crt
+      CORFEDO_Workload__Certificate: /certs/platform.crt
+      CORFEDO_Workload__Key: /certs/platform.key
+    volumes:
+      - storage:/storage
+      - ../../generated/keys:/secrets/keys:ro
+      - ../../generated/setup-secret:/secrets/setup-secret:ro
+      - ../../generated/oauth:/secrets/oauth:ro
+      - ../../generated/keycloak/client-secret:/secrets/bundled-client-secret:ro
+      - ../../generated/workload/platform.crt:/certs/platform.crt:ro
+      - ../../generated/workload/platform.key:/certs/platform.key:ro
+      - ../../generated/workload/ca.crt:/certs/workload-ca.crt:ro
+      - ../../generated/trust.crt:/certs/trust.crt:ro
+    healthcheck:
+      test: [CMD, bash, /app/healthcheck.sh]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 180s
+    depends_on:
+      postgres: {condition: service_healthy}
+  indexer:
+    <<: *engine
+    command: [indexer]
+    env_file: [../../generated/engine/indexer.env]
+    environment:
+      <<: *engine-environment
+      CORFEDO_SLOTS: "1"
+      CORFEDO_MAX_BUILD_MEMORY_BYTES: "2147483648"
+      CORFEDO_GIT_TIMEOUT_MS: "600000"
+      # The repository cache keeps shallow repositories on the indexer volume: at most 10 GiB, evicted while less than 5 GiB of
+      # the disk is free, and after 30 days without a build.
+      CORFEDO_REPOSITORY_CACHE_MAX_BYTES: "10737418240"
+      CORFEDO_REPOSITORY_CACHE_MIN_FREE_DISK_BYTES: "5368709120"
+      CORFEDO_REPOSITORY_CACHE_MAX_IDLE_HOURS: "720"
+    volumes:
+      - ../../generated/engine/indexer:/etc/corfedo:ro
+      - storage:/storage
+      - indexer:/var/lib/corfedo
+  # Serves the Gateway's calls over mutual TLS on 8443 with its workload certificate.
+  search:
+    <<: *engine
+    command: [search]
+    env_file: [../../generated/engine/search.env]
+    environment:
+      <<: *engine-environment
+      CORFEDO_ADVERTISED_ENDPOINT: https://search:8443
+      CORFEDO_LOADS: "2"
+      CORFEDO_TRANSFER_BYTES: "268435456"
+      CORFEDO_MAX_DISK_BYTES: "17179869184"
+      CORFEDO_MAX_ASSIGNMENTS: "16384"
+      CORFEDO_COMPUTE_SLOTS: "2"
+    volumes:
+      - ../../generated/engine/search:/etc/corfedo:ro
+      - storage:/storage:ro
+      - search:/var/lib/corfedo
+  keycloak:
+    image: ${CORFEDO_KEYCLOAK_IMAGE:?Run the installer}
+    profiles: [keycloak]
+    # The image is built for PostgreSQL (keycloak/Dockerfile), so the server starts without a build step.
+    command: [start, --optimized, --import-realm]
+    restart: unless-stopped
+    # The bootstrap administrator and the realm import's first-start values; the installer empties the file once the
+    # deployment client and the first user are verified.
+    env_file: [../../generated/keycloak/bootstrap.env]
+    environment:
+      JAVA_OPTS_KC_HEAP: -Xms64m -Xmx512m
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_POOL_MAX_SIZE: 20
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?Run the installer}
+      KC_HOSTNAME: ${CORFEDO_AUTH_ORIGIN:?Run the installer}
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      CORFEDO_ORIGIN: ${CORFEDO_ORIGIN}
+    volumes:
+      - ./keycloak/realm.json:/opt/keycloak/data/import/corfedo.json:ro
+    # Healthy once the corfedo realm is served; the management health endpoint reports UP while the first-start import runs.
+    healthcheck:
+      test: [CMD-SHELL, "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /realms/corfedo HTTP/1.0\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 300s
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [corfedo]
+  caddy:
+    image: ${CORFEDO_CADDY_IMAGE:?Run the installer}
+    profiles: [caddy]
+    restart: unless-stopped
+    environment:
+      CORFEDO_HOST: ${CORFEDO_HOST:?Run the installer}
+      CORFEDO_HTTPS_PORT: ${CORFEDO_HTTPS_PORT:-443}
+      CORFEDO_TLS: ${CORFEDO_TLS:-internal}
+      CORFEDO_IDENTITY_PROVIDER: ${CORFEDO_IDENTITY_PROVIDER:?Run the installer}
+    # The same port inside and outside, so that addresses with a port work from containers too.
+    ports:
+      - ${CORFEDO_BIND:-0.0.0.0}:${CORFEDO_HTTPS_PORT:-443}:${CORFEDO_HTTPS_PORT:-443}
+      - ${CORFEDO_HTTP_PUBLISH:-127.0.0.1:0}:80
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./sites:/etc/caddy/sites:ro
+      - ../../generated/workload/ca.crt:/certs/workload-ca.crt:ro
+      - ../../generated/tls:/certs/site:ro
+      - caddy:/data
+    depends_on:
+      platform: {condition: service_healthy}
+    networks:
+      corfedo:
+        ipv4_address: ${CORFEDO_PROXY_ADDRESS}
+        # Containers reach both public names through Caddy; a *.localhost name otherwise resolves to their own loopback.
+        aliases: ["${CORFEDO_HOST}", "auth.${CORFEDO_HOST}"]
+volumes:
+  postgres: {name: "corfedo-${CORFEDO_INSTANCE:?Run the installer}-postgres-${CORFEDO_DATA_GENERATION:?Run the installer}"}
+  # Shared storage: engine artifacts under attempts/.
+  storage: {name: "corfedo-${CORFEDO_INSTANCE}-storage-${CORFEDO_DATA_GENERATION}"}
+  caddy: {name: "corfedo-${CORFEDO_INSTANCE}-caddy-${CORFEDO_DATA_GENERATION}"}
+  # Engine caches are derived from artifacts and start empty in a new data generation.
+  indexer: {name: "corfedo-${CORFEDO_INSTANCE}-indexer-${CORFEDO_DATA_GENERATION}"}
+  search: {name: "corfedo-${CORFEDO_INSTANCE}-search-${CORFEDO_DATA_GENERATION}"}
+networks:
+  corfedo:
+    name: corfedo-${CORFEDO_INSTANCE}
+    ipam:
+      config: [{subnet: "${CORFEDO_SUBNET:?Run the installer}"}]

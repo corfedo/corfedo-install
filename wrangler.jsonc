@@ -1,0 +1,10 @@
+// get.corfedo.ai: static assets only. The release workflow deploys dist/site from scripts/package.sh, where `/` is the
+// installer as plain text.
+{
+  "name": "corfedo-get",
+  "compatibility_date": "2026-11-29",
+  "assets": { "directory": "./dist/site" },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "get.corfedo.ai", "custom_domain": true }],
+}

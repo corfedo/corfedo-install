@@ -1,0 +1,48 @@
+{
+  "realm": "corfedo",
+  "displayName": "Corfedo",
+  "enabled": true,
+  "sslRequired": "all",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "rememberMe": false,
+  "bruteForceProtected": true,
+  "loginTheme": "corfedo",
+  "clients": [
+    {
+      "clientId": "corfedo-web",
+      "name": "Corfedo",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${CORFEDO_KEYCLOAK_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["${CORFEDO_ORIGIN}/oauth/callback/*"],
+      "webOrigins": ["${CORFEDO_ORIGIN}"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${CORFEDO_ORIGIN}/*",
+        "corfedoPackagingMigration": ""
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "${CORFEDO_FIRST_USER_EMAIL}",
+      "email": "${CORFEDO_FIRST_USER_EMAIL}",
+      "emailVerified": true,
+      "firstName": "${CORFEDO_FIRST_USER_FIRST_NAME}",
+      "lastName": "${CORFEDO_FIRST_USER_LAST_NAME}",
+      "enabled": true,
+      "credentials": [{"type": "password", "value": "${CORFEDO_FIRST_USER_PASSWORD}", "temporary": true}],
+      "requiredActions": ["UPDATE_PASSWORD"],
+      "clientRoles": {"realm-management": ["manage-users", "view-users", "query-users", "query-groups"]}
+    }
+  ]
+}

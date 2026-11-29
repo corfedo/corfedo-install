@@ -1,0 +1,674 @@
+# Values of the Corfedo chart. A secret is a reference to an existing Secret, {name, key}, mounted as a file into the pods
+# whose profile reads it. A reference's name is a template, so the defaults follow the release name and one values file fits
+# every environment. The only Secrets the chart creates are those of secrets whose name is left empty.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  platform:
+    # Required: the platform image and its tag, its digest (sha256:...) or both.
+    repository: ""
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  engine:
+    # Required: the engine image of the search nodes and indexers and its tag, its digest (sha256:...) or both.
+    repository: ""
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# The cluster's DNS domain, part of the addresses the profiles call each other at.
+clusterDomain: cluster.local
+
+hosting:
+  # Required: SingleTenant serves the default workspace on publicOrigin; MultiTenant serves every workspace on
+  # https://{slug}.{baseDomain}[:port] and the workspace finder on finderOrigin.
+  mode: ""
+  # SingleTenant: the HTTPS origin, for example https://corfedo.example.com/.
+  publicOrigin: ""
+  # MultiTenant: the base domain, the public HTTPS port when it is not 443, and the finder's HTTPS origin (the base domain
+  # or one reserved label below it).
+  baseDomain: ""
+  port: null
+  finderOrigin: ""
+  # Names under the base domain that have their own DNS records, in addition to the built-in reserved names.
+  reservedSlugs: []
+  # Required: the IP addresses or CIDR networks the forwarded requests come from (the ingress controller's pods, or the load
+  # balancer's subnets when it targets pods directly). TLS ends there; only these may assert the client address and scheme.
+  trustedProxies: []
+
+database:
+  # Required: the PostgreSQL host. With postgresql.enabled the profiles and the setup Job connect to the chart's own
+  # server instead: host stays empty, and port and sslMode do not apply, because that server speaks plain TCP on 5432
+  # inside the cluster.
+  host: ""
+  port: 5432
+  name: corfedo
+  # Npgsql SSL Mode: Disable, Allow, Prefer, Require, VerifyCA or VerifyFull.
+  sslMode: VerifyFull
+  # Required: the server's max_connections. The chart refuses a release whose profiles (the replicas of each one times its
+  # Database:MaxConnections), one operator command (80, the pool of one command), Keycloak on the chart's PostgreSQL
+  # server (keycloak.database.poolSize) and otherConnections need more than maxConnections less reservedConnections.
+  # Each number is the ceiling of one process's pool. The check counts one operator command at a time: the setup Job's
+  # commands run one after another, and the toolbox holds no connection while it waits; a command run in the toolbox
+  # while the setup Job runs is a second one. During a rollout a profile runs additional pods for a short time, because
+  # a replacement starts while the old pod is still inside its stop delay; the check does not include them.
+  maxConnections: null
+  # The server's superuser_reserved_connections and reserved_connections, which no login of the deployment can use.
+  reservedConnections: 3
+  # Connections of other users of the same server, for example an identity provider's pool.
+  otherConnections: 0
+  # The logins of the deployment and the Secret key that holds each one's password. A pod mounts only the passwords of the
+  # logins its profile connects as; a replaced password reaches new connections without a restart. A username is a
+  # lowercase PostgreSQL identifier, a letter a-z or an underscore and then letters, digits and underscores, of at most
+  # 63 characters, as migrate accepts it for its grants, and does not start with pg_.
+  logins:
+    # Owns the schema; read by migrate and the operator commands.
+    migrator:
+      username: corfedo_migrator
+      password: {name: '{{ include "corfedo.fullname" . }}-database', key: migrator}
+    runtime:
+      username: corfedo_runtime
+      password: {name: '{{ include "corfedo.fullname" . }}-database', key: runtime}
+    # Web's sign-in connection.
+    authentication:
+      username: corfedo_authentication
+      password: {name: '{{ include "corfedo.fullname" . }}-database', key: authentication}
+    issuer:
+      username: corfedo_issuer
+      password: {name: '{{ include "corfedo.fullname" . }}-database', key: issuer}
+    # API and MCP, which only validate credentials.
+    validation:
+      username: corfedo_validation
+      password: {name: '{{ include "corfedo.fullname" . }}-database', key: validation}
+    webhooks:
+      username: corfedo_webhooks
+      password: {name: '{{ include "corfedo.fullname" . }}-database', key: webhooks}
+
+# The installation secrets. Leave a name empty to have the chart create the Secret at install: <fullname>-keys,
+# <fullname>-oauth and <fullname>-setup, with new random keys. A Job before every install and upgrade creates the ones that
+# are missing and never replaces one; it takes the setup Job's resources, pod labels and annotations and scheduling
+# settings. helm uninstall keeps these Secrets. Back them up with the database: the secrets it stores are encrypted with
+# the secret key directory, and the credentials the issuer signed are verified with the OAuth key set. A name of yours is
+# used as given, and the chart never creates or changes that Secret; it is not one of the three names above. A deployment
+# that renders without hooks (helm template --no-hooks, or a rendering applied with kubectl apply, which neither orders
+# nor removes hook objects) gives all three names, or applies the hook's objects itself and waits for its Job to complete
+# before the profiles.
+secrets:
+  # The secret key directory: every key of the Secret is a file of the directory (active-key and <identifier>.key).
+  keyDirectory: {name: ""}
+  oauth:
+    # The issuer's private key set and the public verification set of the same keys, which API and MCP read. Both names are
+    # given, as one Secret or two, or both are left empty.
+    keySet: {name: "", key: keys.json}
+    verificationKeySet: {name: "", key: verification.json}
+  # The installation's setup secret, read by Web.
+  setup: {name: "", key: setup-secret}
+
+# Shared storage: an S3-compatible bucket that never had versioning enabled.
+storage:
+  s3:
+    # Required: the bucket and its region.
+    bucket: ""
+    region: ""
+    # A key prefix without a trailing slash.
+    prefix: ""
+    # The endpoint of an S3-compatible service; empty for the AWS endpoint of the region.
+    serviceUrl: ""
+    forcePathStyle: false
+    # The platform's credentials, which Control, the Worker, the setup Job and the toolbox use: a JSON file with
+    # access_key, secret_key and an optional session_token. The key may Get, Head, List, Put and DeleteObject under the
+    # prefix and GetBucketVersioning on the bucket; the setup Job's first artifact-storage configure generates the
+    # storage identity and writes the namespace's .corfedo-root-id marker with it. With an empty name the AWS default
+    # credential chain applies, which covers IAM roles for service accounts (the serviceAccount.annotations of
+    # roles.control, roles.worker, setup and toolbox).
+    credentials: {name: '{{ include "corfedo.fullname" . }}-storage', key: credentials.json}
+  # Required: the storage budget of the artifact namespace in GiB, which artifact-storage configure sets. A build
+  # reserves the build cap (16 GiB) while it runs and is admitted only while the cap fits what the budget leaves after
+  # the charges of the stored artifacts, of the running builds and of each attempt at a build that ended without a
+  # result, whose files stay charged at the cap until they are reclaimed; a build that does not fit waits. The budget
+  # therefore covers the stored artifacts, one build cap for each build that runs at the same time and one for each
+  # attempt that ended without a result and is not reclaimed yet. The minimum is 16, one build of the build cap.
+  budgetGiB: null
+
+# The installation's serving policy, which serving-policy configure sets: the copies of each repository on search nodes
+# (1-3) and the seconds a replaced build stays served (30-3600). With two copies on two search nodes a restart or a lost
+# node leaves no gap; an installation that prefers capacity sets replicaCount to 1. A build is published once that many
+# search nodes hold a ready copy of it, so the chart refuses a release whose search pools have nodes, but fewer of them
+# than replicaCount. The two are set together; with both null the command does not run and the policy keeps its state,
+# initially one copy and 300 seconds.
+servingPolicy:
+  replicaCount: 2
+  retentionSeconds: 300
+
+# Workload certificates, which the profiles and the engine nodes authenticate each other with. The cluster needs
+# cert-manager with its automatic approver off, cert-manager's approver-policy and cert-manager's CSI driver installed with
+# app.driver.useTokenRequest, so that a pod's own ServiceAccount is the requester of its certificate, and an issuer that
+# serves this release alone (issuerRef).
+workload:
+  # Required: the trust domain of the workload certificates: lower case letters, digits, dots, hyphens and underscores.
+  trustDomain: ""
+  # Required: the ConfigMap that holds the PEM bundle of the trusted certificate authorities, which every pod mounts.
+  trustBundle: {name: "", key: ca.crt}
+  # Required: the cert-manager issuer of the workload certificates, which the chart does not create; kind is ClusterIssuer,
+  # Issuer or the kind of an external issuer. Its certificate authority serves this installation alone, and its key lies
+  # outside the release's namespace. With an external issuer, one whose group is not cert-manager.io, approver-policy
+  # approves a request only when its own installation names the issuer's signers in app.approveSignerNames, for example
+  # awspcaclusterissuers.awspca.cert-manager.io/* besides issuers.cert-manager.io/* and clusterissuers.cert-manager.io/*.
+  #
+  # The issuer is dedicated: it signs the workload certificates of this release only, and no CertificateRequestPolicy
+  # besides the release's own (approvalPolicies) selects it for the release's namespace. approver-policy denies a request
+  # that a policy selects and none allows. Another policy for the same issuer and namespace that applies to cert-manager's
+  # ServiceAccount, for example one for an ingress certificate, therefore denies a profile's first request when it is
+  # evaluated before the release's policies are ready, and cert-manager requests a denied Certificate again only after a
+  # long back-off. A certificate of another purpose in the namespace takes another issuer.
+  #
+  # Each profile that calls or serves other processes has a Certificate, spiffe://<trustDomain>/profile/<profile>, in the
+  # Secret <fullname>-<profile>-workload (tls.crt, tls.key): an ECDSA key on P-256, new at every renewal, with the key
+  # usage digital signature and the extended key usages server auth and client auth. The certificates of gateway, ai-api,
+  # ai-scripts and control also carry the DNS name of the profile's Service,
+  # <fullname>-<profile>.<namespace>.svc.<clusterDomain>. A pod reads a renewed certificate without a restart.
+  #
+  # Every search node and indexer pod receives a certificate of its own from cert-manager's CSI driver
+  # (csi.cert-manager.io), spiffe://<trustDomain>/engine/<search|indexer>/<pod name>, with the key usages digital signature
+  # and key encipherment and the extended key usages server auth and client auth; a search pod's certificate also carries
+  # the pod's DNS name under its pool's Service. The driver requests it as the pod's ServiceAccount, <fullname>-search or
+  # <fullname>-indexer, which may create CertificateRequests in the namespace.
+  issuerRef: {name: "", kind: "", group: cert-manager.io}
+  certificates:
+    # The lifetime of a certificate, and the time before its expiry at which cert-manager replaces a profile's and the
+    # driver an engine pod's, in the running pods; without renewBefore that is a third of the lifetime. Each is written
+    # as whole numbers with the units h, m and s (24h, 90m, 1h30m). renewBefore is shorter than the lifetime, and the
+    # time before expiry is longer than one hour: cert-manager requests a profile's certificate again one hour after a
+    # request that failed or was denied, and the certificate in use has to be valid until then.
+    #
+    # A change of duration reissues the profiles' certificates, and a change of either value replaces the search and
+    # indexer pods. After duration is raised, cert-manager may issue a profile's certificate only an hour later: a
+    # request that meets the approval policy's previous limit is denied, and the certificate in use stays valid until
+    # the next request.
+    duration: 24h
+    renewBefore: ""
+  # cert-manager signs a request only when a CertificateRequestPolicy allows it and the requester may use that policy.
+  # With create, the chart renders three policies, which belong to no namespace and are named
+  # <namespace>.<fullname>-<profiles|search|indexer>, and a Role and RoleBinding in the release's namespace for each.
+  # Each policy selects issuerRef and the release's namespace and allows its family's URIs, DNS names and usages, a
+  # lifetime up to certificates.duration and no CA certificate: the profiles' IDs and Service names to cert-manager's
+  # controller, which requests the certificates of Certificate objects; spiffe://<trustDomain>/engine/search/* and the
+  # pods' names under the search pools' Services to the search pods' ServiceAccount;
+  # spiffe://<trustDomain>/engine/indexer/* to the indexer pods'. A policy cannot tell the pods of one ServiceAccount
+  # apart, so whoever may create pods in the namespace can obtain any ID of an engine family. Without create, the
+  # operator provides policies and bindings that allow the same requests.
+  approvalPolicies:
+    create: true
+  # The ServiceAccount of cert-manager's controller, the requester the profiles' policy is bound to.
+  certManager:
+    serviceAccount: {name: cert-manager, namespace: cert-manager}
+
+# A PostgreSQL server of the release's own, for evaluation and tests: one instance of the official image without
+# replication, failover or backup. A long-running installation uses a managed or operated PostgreSQL (database.host).
+#
+# With enabled, the chart runs a StatefulSet of one pod with a volume and a Service, <fullname>-postgresql, which every
+# profile, the setup Job and the toolbox connect to. The pod runs as the image's user postgres. The server's
+# max_connections is database.maxConnections and its superuser_reserved_connections is database.reservedConnections.
+# With networkPolicy.enabled its port admits the pods of the profiles, of the setup Job, of the toolbox and of the chart's
+# Keycloak and no others.
+#
+# The first start, on an empty volume, creates the logins of database.logins, each with the password of the Secret key
+# its profiles mount and none of them a superuser, and the database database.name, which the migrator login owns. The
+# six usernames differ from each other and from postgres. With keycloak.enabled it also creates Keycloak's login and
+# database (keycloak.database). This runs once: a password that changes in its Secret
+# afterwards is not applied to the server. A first start that fails, for example on an empty password key, is not
+# repeated either: the pod stays not ready, because the database is missing, until its claim is deleted (kubectl delete
+# pvc data-<fullname>-postgresql-0) and the pod with it, which starts on an empty volume again. helm uninstall keeps the
+# claim.
+#
+# Every connection over TCP needs a password, also one forwarded to the pod's loopback address (kubectl port-forward);
+# only the Unix socket inside the container takes none.
+postgresql:
+  enabled: false
+  image:
+    repository: postgres
+    tag: "18.6"
+    digest: sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722
+    pullPolicy: IfNotPresent
+  # The password of postgres, the server's bootstrap superuser, which no part of the deployment connects as.
+  superuser:
+    password: {name: '{{ include "corfedo.fullname" . }}-postgresql', key: superuser}
+  # The volume of the data directory; its size is required. An empty storageClassName selects the cluster's default
+  # class. Kubernetes refuses a change of a StatefulSet's volume.
+  volume:
+    storageClassName: ""
+    size: null
+  # The server's shared_buffers and work_mem, as PostgreSQL writes them, and jit. The platform's statements are short, so
+  # JIT compilation costs more than it saves; 8MB per sort or hash keeps the platform's aggregates in memory.
+  sharedBuffers: 512MB
+  workMem: 8MB
+  jit: false
+  # The size of /dev/shm, which parallel queries allocate from: a parallel hash join takes up to work_mem x 2 x
+  # (workers + 1). It is memory of the pod and counts against the memory limit.
+  sharedMemory: 512Mi
+  resources:
+    requests: {memory: 2Gi}
+    limits: {memory: 2Gi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Keycloak as the release's own account service, for evaluation and tests: one instance of the Corfedo Keycloak image
+# (Keycloak with the Corfedo login theme, built for PostgreSQL) with the realm of the install bundle, without replicas or
+# backup, for one workspace (hosting.mode SingleTenant). A long-running installation uses the organisation's identity
+# provider.
+#
+# With enabled, the chart runs a Deployment of one pod and a Service, <fullname>-keycloak. Keycloak speaks plain HTTP on
+# 8080 behind the ingress and trusts its X-Forwarded headers; the chart's Ingress routes host to it, under the same class,
+# annotations and certificates (an ingress.tls entry without hosts covers this host too). With networkPolicy.enabled the
+# port admits networkPolicy.ingressFrom and no others. Web offers Keycloak at /setup as the bundled account service: it
+# receives the issuer https://<host>/realms/corfedo, the client corfedo-web and the client's secret as a file. Web, issuer
+# and gateway call that issuer at its public address (see issuerEgress).
+#
+# The first start imports the realm corfedo: the client corfedo-web with client.secret, which accepts the sign-in callbacks
+# of hosting.publicOrigin, and the first account. This runs once: a value or secret that changes afterwards is not
+# applied to the realm.
+#
+# The pod's second container, setup, sets Keycloak up at every start of the pod, once Keycloak serves the realm. As
+# corfedo-bootstrap it creates the client corfedo-deploy in the master realm, which may manage the realm corfedo and
+# nothing of the master realm, and removes corfedo-bootstrap; as corfedo-deploy it applies the realm migrations of the
+# release. Its commands sign in over the pod's loopback address, which Keycloak accepts plain HTTP from. The pod is ready,
+# and the Service leads to it, once the setup has finished; a setup that fails ends the container, which starts again,
+# and the pod stays not ready (kubectl logs deployment/<fullname>-keycloak --container setup). A change of the realm
+# migrations or of the pod's scripts replaces the pod.
+keycloak:
+  enabled: false
+  image:
+    # Required with enabled: the Corfedo Keycloak image and its tag, its digest (sha256:...) or both.
+    repository: ""
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  # Required with enabled: Keycloak's public host name, another one than the workspace's. Keycloak is served at
+  # https://<host>, which is its issuer's address inside the cluster and outside.
+  host: ""
+  database:
+    # With postgresql.enabled Keycloak uses the chart's PostgreSQL server, whose first start creates this login and this
+    # database, which the login owns: host stays empty and port does not apply, the name is another one than
+    # database.name and the username another one than those of database.logins, and Keycloak is enabled together with
+    # the server's first installation. Otherwise host is required and the database and the login exist on that server;
+    # database.otherConnections then counts Keycloak's pool when the two servers are one.
+    host: ""
+    port: 5432
+    name: keycloak
+    username: keycloak
+    password: {name: '{{ include "corfedo.fullname" . }}-keycloak', key: database-password}
+    # The PostgreSQL connections Keycloak opens at most. On the chart's PostgreSQL server the connection check of
+    # database.maxConnections adds them up.
+    poolSize: 20
+  # The secret of corfedo-web, the client Corfedo signs in with: the realm import reads it, and Web mounts the same key.
+  client:
+    secret: {name: '{{ include "corfedo.fullname" . }}-keycloak', key: client-secret}
+  # The secret of corfedo-deploy, which the setup creates the client with and signs in with afterwards.
+  deploymentClient:
+    secret: {name: '{{ include "corfedo.fullname" . }}-keycloak', key: deployment-secret}
+  # The password of corfedo-bootstrap, the temporary administrator of the master realm, which Keycloak creates together
+  # with that realm at its first start. The setup signs in with it until corfedo-deploy works and then removes the
+  # administrator; later starts create none.
+  bootstrapAdmin:
+    password: {name: '{{ include "corfedo.fullname" . }}-keycloak', key: bootstrap-password}
+  # The realm's first account, which may manage the realm's users: its email address, which is required and its username,
+  # its name and its temporary password, which the account replaces at its first sign-in.
+  firstUser:
+    email: ""
+    firstName: Corfedo
+    lastName: Administrator
+    password: {name: '{{ include "corfedo.fullname" . }}-keycloak', key: first-user-password}
+  # Of the container keycloak, whose Java heap is at most 512 MiB.
+  resources:
+    requests: {memory: 1Gi}
+    limits: {memory: 1Gi}
+  # Of the container setup, which runs one kcadm.sh command at a time, about 100 MiB each, and then waits.
+  setup:
+    resources:
+      requests: {memory: 128Mi}
+      limits: {memory: 512Mi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Certificate authorities the platform profiles and the engine nodes trust in addition to the roots of their image, for a
+# database, an S3 endpoint, an identity provider or a Git host whose certificate a private authority issued: a ConfigMap
+# key that holds their PEM certificates. With a name, every pod mounts the key and SSL_CERT_FILE names the file. .NET
+# reads it together with the image's certificate directory, so the public roots stay trusted; an engine node's storage
+# client is given that directory as SSL_CERT_DIR, and an indexer passes the file to Git (CORFEDO_GIT_CA_BUNDLE).
+certificateAuthorities: {name: "", key: ca.crt}
+
+invocation:
+  # The longest lifetime of a unary call, the same in every profile.
+  maximumUnaryLifetime: "00:02:10"
+
+oauth:
+  # The issuer accepts clients that identify themselves with a Client ID Metadata Document URL, which it fetches.
+  clientMetadata:
+    enabled: true
+
+# Which OIDC issuers Web, issuer and gateway call for discovery, keys and tokens (Identity:IssuerEgress:Mode). Empty
+# leaves the platform's default, Strict: HTTPS to host names whose every address is public. AllowPrivateNetwork also allows
+# private and loopback addresses, over HTTPS with a validated certificate as well. A cluster needs it when an identity
+# provider's public host name resolves to a private address inside the cluster, which is the usual case for the chart's
+# Keycloak (keycloak.host leads to the ingress controller's internal address) and for a provider on the internal network.
+issuerEgress:
+  mode: ""
+
+# The public entry: one Ingress that routes by path, /oauth and the authorization server documents to issuer, /api to api,
+# /mcp and its protected-resource document to mcp, /scim to scim, /webhooks to webhooks and the rest to web, which includes
+# /health. Its hosts follow hosting: the host of publicOrigin, or the host of finderOrigin and every name one label below
+# baseDomain. A reserved name with its own DNS record is served by its own Ingress, whose exact host precedes the wildcard.
+# With keycloak.enabled it also routes keycloak.host, every path to Keycloak.
+# TLS ends at the controller, which forwards plain HTTP with the client address and scheme (hosting.trustedProxies).
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # Certificates as existing Secrets of type kubernetes.io/tls; secretName is a template. Without hosts an entry covers the
+  # hosts of the Ingress.
+  # - secretName: '{{ .Release.Name }}-tls'
+  tls: []
+
+# One NetworkPolicy per profile, per kind of engine node and for the toolbox that limits what reaches its pods; what the
+# pods reach is not limited. The public port (8080) of web, issuer, api, mcp, scim and webhooks admits ingressFrom, an
+# internal listener (8443) the pods of the profiles that call it, Control's engine listener (8444) the search and indexer
+# pods, the search nodes' listener (8443) the gateway pods, and a profile without a listener, the toolbox and the
+# indexers nothing. The kubelet's probes come from the pod's node, whose connections a NetworkPolicy always allows, so no
+# rule admits them.
+networkPolicy:
+  enabled: true
+  # Required when enabled: the NetworkPolicy peers that forward public requests, the ingress controller's pods or the load
+  # balancer's subnets when it targets pods directly.
+  # - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+  #   podSelector: {matchLabels: {app.kubernetes.io/name: ingress-nginx}}
+  # - ipBlock: {cidr: 10.0.0.0/16}
+  ingressFrom: []
+
+# Deployment-level Slack and Teams apps, rendered alike for gateway, webhooks and integrations: a Gateway disables an app
+# that its own configuration does not list. Each profile mounts only the secrets it reads.
+integrations:
+  slack:
+    # - slackAppId: A0123456789
+    #   clientId: "1234567890.1234567890"   # quoted
+    #   name: Corfedo                        # optional, at most 35 characters
+    #   clientSecret: {name: corfedo-slack, key: client-secret}     # read by gateway
+    #   signingSecret: {name: corfedo-slack, key: signing-secret}   # read by webhooks
+    apps: []
+  teams:
+    # - applicationId: 00000000-0000-0000-0000-000000000000
+    #   tenantId: 00000000-0000-0000-0000-000000000000   # the home tenant
+    #   name: Corfedo                                      # optional, at most 30 characters
+    #   # One of clientSecret and certificate (PEM with the private key, or PKCS#12 with certificatePassword), read by
+    #   # gateway and integrations.
+    #   clientSecret: {name: corfedo-teams, key: client-secret}
+    #   certificate: {name: corfedo-teams, key: certificate}
+    #   certificatePassword: {name: corfedo-teams, key: certificate-password}
+    apps: []
+
+# Defaults of every platform profile. roles.<profile> overrides them: scalars, the strategy and scheduling settings
+# (nodeSelector, tolerations, affinity, topologySpreadConstraints) replace the default, also with an empty value; maps (env,
+# resources, annotations, labels) merge key by key, and the extra lists are appended.
+platform:
+  replicas: 1
+  # The Deployment's update strategy; empty for the rolling update of Kubernetes' defaults. With the type Recreate only the
+  # type is rendered.
+  strategy: {}
+  resources:
+    requests: {memory: 512Mi}
+    limits: {memory: 512Mi}
+  # Environment variables as NAME: value; a name the chart sets is replaced. The platform reads CORFEDO_ names without
+  # regard to case, so CORFEDO_DATABASE__MAXCONNECTIONS replaces CORFEDO_Database__MaxConnections; other names are
+  # case-sensitive.
+  env: {}
+  # Environment variables in the pod format, for valueFrom. An entry replaces the same variable from env, from the chart
+  # or from an earlier entry, so a pod has one entry per variable.
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  podAnnotations: {}
+  # Labels in addition to the ones the chart selects the pods by, which keep the chart's values.
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  serviceAccount:
+    annotations: {}
+  # Seconds a pod waits before its process is told to stop, so that those who send to it stop first. Without a value the
+  # profile's listeners decide: 35 with an internal listener, whose callers look its pods up every 30 seconds; 10 with only
+  # a public or engine listener, behind a Service the ingress controller and the nodes follow within seconds; no wait
+  # without a listener. A value here applies to every profile with a listener, a value in roles.<profile> to that profile.
+  preStopSeconds: null
+  # Seconds a pod has to stop. Without a value it is the profile's wait plus 30, for the process's shutdown timeout of 25
+  # seconds; a value below that is refused.
+  terminationGracePeriodSeconds: null
+
+# The setup Job, whose pod runs migrate, artifact-storage configure and, with servingPolicy, serving-policy configure one
+# after another. A first installation creates it with the release and it retries until the database accepts connections;
+# every profile restarts until migrate has finished. An upgrade runs it before any other object changes. It takes the keys of
+# platform that apply to its pod (resources, env, extraEnv, extraVolumes, extraVolumeMounts, podAnnotations, podLabels,
+# nodeSelector, tolerations, affinity, serviceAccount), with platform's values as defaults.
+setup:
+  # Failed runs of a command before the Job fails; the kubelet waits up to five minutes between them.
+  backoffLimit: 20
+
+# The toolbox: one pod of the platform image that runs no profile and waits. The operator commands run in it with kubectl
+# exec, because no profile's pod holds the deployment login they connect with: engine-node status|drain|resume|revoke,
+# serving-status, serving-policy configure, artifact-storage status|configure, failed-events list|rerun|discard,
+# api-key create|set-keys|revoke|status, service-account create, oauth-connection status|revoke, connections apply,
+# network-policy status|clear and recovery issue.
+#
+#   kubectl exec --namespace NAMESPACE deployment/<fullname>-toolbox -- dotnet Corfedo.Host.dll network-policy status
+#   printf '%s' '{"NodeId": "<fullname>-search-default-1"}' | kubectl exec --namespace NAMESPACE --stdin \
+#     deployment/<fullname>-toolbox -- dotnet Corfedo.Host.dll engine-node status --configuration /dev/stdin
+#
+# A command takes its configuration file from standard input (--configuration /dev/stdin), so no file is copied into the
+# pod. A file that such a configuration names (a key file, a client secret) is a file of the pod, named by its absolute
+# path. artifact-storage status reads the shared storage from a file the chart mounts:
+# --configuration /etc/corfedo/toolbox/artifact-storage.json.
+#
+# The pod is given what the commands read: the migrator login with its password file, the public addressing (hosting),
+# the secret key directory (secrets.keyDirectory), the storage credentials (storage.s3.credentials, or the pod's identity
+# through serviceAccount.annotations) and certificateAuthorities. A setting without a value of the chart is set in env,
+# here as for the profiles that read it: engine-node judges a node's copies with Fleet:Policy, so a
+# CORFEDO_Fleet__Policy__ variable of roles.control.env is repeated here, and the API key commands read
+# Identity:ApiKeys.
+#
+# The pod has no workload certificate, because no command calls another process of the deployment, and no listener:
+# with networkPolicy.enabled nothing is admitted to it. It holds no database connection while it waits, and a command
+# opens at most the 80 of its pool, which the connection check of database.maxConnections counts. Whoever may exec into
+# the pod acts with the deployment login and reads the secret keys.
+#
+# It takes the keys of platform that apply to its pod (resources, env, extraEnv, extraVolumes, extraVolumeMounts,
+# podAnnotations, podLabels, nodeSelector, tolerations, affinity, serviceAccount), with platform's values as defaults.
+# Without the toolbox no pod of the release runs these commands.
+toolbox:
+  enabled: true
+  # The waiting process takes a few MiB; a command is a platform process of about 100 MiB that runs for seconds.
+  resources:
+    requests: {memory: 64Mi}
+    limits: {memory: 512Mi}
+
+# Per profile: the keys of platform, and maxConnections, the PostgreSQL connections one pod opens at most
+# (Database:MaxConnections).
+roles:
+  web:
+    maxConnections: 24
+  issuer:
+    maxConnections: 24
+  api:
+    maxConnections: 24
+  mcp:
+    maxConnections: 24
+  scim:
+    maxConnections: 56
+  webhooks:
+    maxConnections: 24
+  gateway:
+    maxConnections: 72
+    resources:
+      requests: {memory: 1Gi}
+      limits: {memory: 1Gi}
+  control:
+    maxConnections: 56
+  worker:
+    maxConnections: 56
+  ai-api:
+    maxConnections: 56
+  ai-executor:
+    maxConnections: 56
+  # Runs several scripts of up to 512 MiB each.
+  ai-scripts:
+    maxConnections: 24
+    resources:
+      requests: {memory: 2Gi}
+      limits: {memory: 2Gi}
+  integrations:
+    maxConnections: 56
+
+# Search nodes. A pool is one StatefulSet with a headless Service, under which each pod advertises its own address to the
+# Gateways, and a PodDisruptionBudget that lets one pod be evicted at a time. The values here are the defaults of every
+# pool and pools.<name> overrides them: scalars, the update strategy, scheduling settings and the keys of volume replace
+# the default, also with an empty value; the maps (resources, env, podAnnotations, podLabels) merge key by key. A pool's
+# nodes are alike, so nodes of another size or zone are another pool. The byte values are numbers of bytes or quantities
+# (Ki, Mi, Gi, Ti, Pi, k, M, G, T, P) that are whole numbers of bytes below 8Pi.
+#
+# The memory limit is that of a development stack: set it and the volume to the installation's index; the memory envelope
+# and the artifact cache follow the two (maxMemory, maxDisk). A stopped node keeps its copies for a minute, so restarts
+# without a gap need two nodes and two copies of each repository (servingPolicy.replicaCount), which are the defaults.
+# Before a pool is scaled down or removed, each node that goes is drained (engine-node drain, run in the toolbox with
+# the pod's name as NodeId). engine-node status reports SafeToRemove once every build with a copy on the node has the
+# serving policy's number of ready copies on other active search nodes; the node is then removed by lowering its pool's
+# replicas (pools.<name>.replicas) with a helm upgrade. The nodes' volume claims are kept.
+search:
+  replicas: 2
+  # The StatefulSet's update strategy, rendered as given: the type RollingUpdate, which replaces the pods of a changed pool
+  # one at a time and waits for each to be ready, with rollingUpdate.partition only the pods from that ordinal up; or the
+  # type OnDelete, which replaces a pod when it is deleted.
+  updateStrategy:
+    type: RollingUpdate
+  resources:
+    requests: {memory: 1Gi}
+    limits: {memory: 1Gi}
+  # The volume of each pod, which holds the node's artifact cache; its size is required. An empty storageClassName selects
+  # the cluster's default class. annotations are those of each pod's volume claim, for a storage driver that reads them:
+  # Azure Container Storage provisions a claim of a StatefulSet on local NVMe disks only with
+  # localdisk.csi.acstor.io/accept-ephemeral-storage: "true". Kubernetes refuses a change of a StatefulSet's volume, so
+  # a pool keeps the three, and a claim that exists keeps its annotations.
+  volume:
+    storageClassName: ""
+    size: null
+    annotations: {}
+  # The failure domain the pool's nodes report (CORFEDO_ZONE), at most 64 bytes without control characters; Control
+  # spreads a repository's copies across zones. A pod cannot read its node's labels, so a zone is a pool with a matching
+  # nodeSelector or affinity.
+  zone: ""
+  # Loads that run at once (1-64) and the bytes they may transfer together (at most 4Gi). The memory envelope and the
+  # artifact cache each hold at least that many bytes.
+  loads: 2
+  transfer: 256Mi
+  # The node's memory envelope. Loads are admitted within it less the headroom for the runtime and queries (a third of
+  # it, or CORFEDO_MEMORY_HEADROOM_BYTES) and the compaction reserve (1/32 of it). It must be below the memory limit: the
+  # envelope is what the node admits against, not a cap of the process's memory, and mapped files are outside it.
+  # Without a value it is three quarters of the pool's resources.limits.memory, rounded down to whole bytes, and a pool
+  # without a memory limit sets it. A pool's null replaces a value set here, so that pool's envelope follows its own
+  # memory limit.
+  maxMemory: null
+  # The bytes of the artifact cache, at most the volume's size. They include the downloads in progress and removed files
+  # until they are deleted; the file system, the node's record of its assignments (up to 64Mi) and its other records
+  # take the rest. Without a value it is four fifths of the pool's volume.size, rounded down to whole bytes. A pool's
+  # null replaces a value set here, so that pool's cache follows its own volume.
+  maxDisk: null
+  # Shard placements a node accepts (1-16384), and the requests and search workers that compute at once (1-256).
+  maxAssignments: 4096
+  computeSlots: 2
+  # Further variables as NAME: value, for the engine settings without a value here (CORFEDO_MEMORY_HEADROOM_BYTES,
+  # CORFEDO_QUERY_THREADS, CORFEDO_LOG, ...). The engine refuses a CORFEDO_ variable it does not read, and the chart
+  # every variable that one of its values controls, whether or not that value is set, naming the value.
+  env: {}
+  podAnnotations: {}
+  # Labels in addition to the ones the chart selects the pods by, which keep the chart's values.
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  # Seconds a pod has to stop. A stopping node ends the call to Control that is running, tells Control, which takes it out
+  # of the Gateways' routes, and exits after its running requests. The value must exceed the bound of those two calls
+  # (CORFEDO_RPC_TIMEOUT_MS, 15 seconds each) plus the longest request deadline (60 seconds).
+  terminationGracePeriodSeconds: 120
+  # The ServiceAccount of all search pools, for example with the annotation of a cloud identity that may read the bucket.
+  serviceAccount:
+    annotations: {}
+  # The search nodes' own storage credentials for the bucket of storage.s3, which they only read: a JSON file with
+  # access_key, secret_key and an optional session_token, read at start. With an empty name the AWS default credential
+  # chain applies, which covers IAM roles for service accounts.
+  storageCredentials: {name: '{{ include "corfedo.fullname" . }}-search-storage', key: credentials.json}
+  # Pools update independently of each other: readiness orders the pods of one StatefulSet only, and a PodDisruptionBudget
+  # does not limit an update, so two pools can each stop a pod that serves a copy of the same repository. An installation
+  # with more than one search pool sets updateStrategy.type to OnDelete (or a partition) and replaces the pods pool by
+  # pool, waiting for each pod to be ready.
+  pools:
+    default: {}
+
+# Indexers. A pool is one StatefulSet whose pods each have their own volume, for builds in progress and the repository
+# cache, which is never shared between pods. Defaults and pools.<name> work as for search. An indexer has no listener and
+# no Service. The memory limit is that of a development stack; the working memory and the repository cache follow it and
+# the volume (maxBuildMemory, repositoryCache).
+indexer:
+  replicas: 1
+  # The StatefulSet's update strategy, as for search.
+  updateStrategy:
+    type: RollingUpdate
+  resources:
+    requests: {memory: 2Gi}
+    limits: {memory: 2Gi}
+  # The volume of each pod; its size is required. The class and the annotations of its claim are as for search.
+  volume:
+    storageClassName: ""
+    size: null
+    annotations: {}
+  # Build attempts that run at once (1-64) and the working memory the indexer admits them against (at least 256Mi). It
+  # must be below the memory limit, because Git, uploads and the process itself use memory outside it. A build that
+  # does not fit the working memory alone fails. Without a value maxBuildMemory is three quarters of the pool's
+  # resources.limits.memory, rounded down to whole bytes, and a pool without a memory limit sets it. A pool's null
+  # replaces a value set here, so that pool's working memory follows its own memory limit.
+  slots: 1
+  maxBuildMemory: null
+  # The bound of one Git command (at most 3600).
+  gitTimeoutSeconds: 300
+  # Shallow repositories kept between builds: the bytes they may hold (at least 64Mi), the free bytes kept on the volume,
+  # below which the indexer removes repositories, and the hours after which an unused repository is removed (1-8760).
+  # The volume also holds the builds in progress and the indexer's own records. Without a value maxSize is half of the
+  # pool's volume.size and minFreeDisk a quarter of it, rounded down to whole bytes; maxSize and minFreeDisk together
+  # fit the volume. A cache has maxIdleHours. A pool replaces the map as a whole, and a map in which none of the three
+  # has a value is an indexer without a cache.
+  repositoryCache:
+    maxSize: null
+    minFreeDisk: null
+    maxIdleHours: 720
+  # Further variables as NAME: value, as for search (CORFEDO_SHUTDOWN_MS, CORFEDO_MAX_PENDING_RESULTS, CORFEDO_LOG, ...).
+  env: {}
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  # Seconds a pod has to stop. A stopping indexer ends the call to Control that is running (CORFEDO_RPC_TIMEOUT_MS,
+  # 15 seconds), claims no build and cancels the ones still running after its shutdown grace (CORFEDO_SHUTDOWN_MS,
+  # 10 seconds). The value must exceed the two together.
+  terminationGracePeriodSeconds: 60
+  # The ServiceAccount of all indexer pools.
+  serviceAccount:
+    annotations: {}
+  # The indexers' own storage credentials, which write without deleting; as for search.
+  storageCredentials: {name: '{{ include "corfedo.fullname" . }}-indexer-storage', key: credentials.json}
+  pools:
+    default: {}

@@ -1,0 +1,192 @@
+{{ .Release.Name }} runs Corfedo {{ .Chart.AppVersion }} in the namespace {{ .Release.Namespace }}. The setup Job migrates the database and
+configures artifact storage.
+{{- if .Release.IsInstall }}
+
+The installation is complete when the setup Job has completed; every profile restarts until then:
+
+  kubectl wait job --namespace {{ .Release.Namespace }} --selector {{ include "corfedo.setup.jobSelector" . }} --for=condition=complete --timeout=15m
+{{- end }}
+
+An upgrade that changes the chart version or the platform or engine image (image.platform, image.engine) stops the
+profiles, waits until their pods are gone and then upgrades, which runs the setup Job first. Each command runs only
+when the one before it succeeded:
+
+  kubectl scale deployment --namespace {{ .Release.Namespace }} --selector {{ include "corfedo.platform.groupSelector" . }} --replicas=0 &&
+  kubectl wait pod --namespace {{ .Release.Namespace }} --selector {{ include "corfedo.platform.groupSelector" . }} --for=delete --timeout=5m &&
+  helm upgrade {{ .Release.Name }} CHART --namespace {{ .Release.Namespace }} --values VALUES
+
+Every other change of values is the helm upgrade alone, without the stop. The replicas of a profile or of a pool change
+only through the values. Where Helm applies with server-side apply, Helm 4's default for a release it installed, a count
+set with kubectl scale belongs to another field manager, and a later upgrade with a different count fails with a
+conflict; the scale to zero above leaves the count without an owner.
+
+A deployment tool that renders the chart as an installation, without Helm's distinction between installation and
+upgrade, applies the setup Job together with the profiles. The Job's name ends with a hash of its pod template and its
+configuration, so the Job is a new one only when either changed. For a change of the chart version or of the platform or
+engine image such a tool must itself stop the profiles, apply the setup Job and wait until it has completed, and then
+change the profiles.
+{{- with (include "corfedo.installationSecrets" . | fromYaml).generate }}
+
+The installation-secrets hook creates {{ values . | sortAlpha | join ", " }} before an install or upgrade changes
+anything. A deployment that renders the chart without hooks (helm template --no-hooks), or applies a rendering with
+kubectl apply, which neither orders hook objects nor removes them, either names all three Secrets in secrets
+(secrets.keyDirectory, secrets.oauth, secrets.setup) or itself applies the hook's ServiceAccount, Role, RoleBinding,
+ConfigMap and Job, waits until the Job has completed and only then applies the profiles.
+{{- end }}
+{{- if (.Values.toolbox).enabled }}
+{{- $exec := include "corfedo.toolbox.exec" (dict "root" .) }}
+{{- $execStdin := include "corfedo.toolbox.exec" (dict "root" . "stdin" true) }}
+
+The operator commands run in the toolbox pod, which holds the deployment login. A command reads its configuration from
+standard input, and artifact-storage status reads the shared storage from a file of the pod:
+
+  {{ $exec }} network-policy status
+  printf '%s' '{}' | {{ $execStdin }} failed-events list --configuration /dev/stdin
+  {{ $exec }} artifact-storage status --configuration {{ include "corfedo.toolbox.configurationPath" . }}/artifact-storage.json
+{{- /* The first search pool with a node, whose last node the example removes. */}}
+{{- $example := dict }}
+{{- range $pool := keys (.Values.search.pools | default dict) | sortAlpha }}
+{{- if and (not $example) (not (kindIs "invalid" (index $.Values.search.pools $pool))) }}
+{{- $settings := include "corfedo.engine.settings" (dict "root" $ "kind" "search" "pool" $pool) | fromYaml }}
+{{- $replicas := include "corfedo.engine.number" (dict "value" $settings.replicas "name" (printf "search.pools.%s.replicas" $pool)) | int }}
+{{- if gt $replicas 0 }}
+{{- $_ := set $example "pool" $pool }}
+{{- $_ := set $example "name" (include "corfedo.engine.poolName" (dict "root" $ "kind" "search" "pool" $pool)) }}
+{{- $_ := set $example "remaining" (sub $replicas 1) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- with $example }}
+{{- $node := printf "'{\"NodeId\": \"%s-%d\"}'" .name .remaining }}
+
+Before a search pool is scaled down or removed, each node that goes is drained with engine-node drain, which engine-node
+resume cancels. engine-node status reports "SafeToRemove": true once every build with a copy on the node has the serving
+policy's number of ready copies on other active search nodes (neither draining nor stopped). The copies that replace a
+draining node's go to other active nodes with room for them, and serving-status names what a repository waits for when
+none has room. Existing copies are not moved to a node that is added, which receives copies of builds published
+afterwards when it is chosen. A replaced build that the policy's retention still serves keeps its copies where they
+are, so a drain can last until the retention ends.
+{{- /* With a value the chart sets the policy's copies; without one the policy keeps its state, which the chart does not know. */}}
+{{- $refused := false }}
+{{- if not (kindIs "invalid" ($.Values.servingPolicy).replicaCount) }}
+{{- $nodes := include "corfedo.engine.searchNodes" (dict "root" $) | int }}
+{{- $copies := $.Values.servingPolicy.replicaCount | int }}
+{{- if lt (sub $nodes 1) $copies }}
+{{- /* The chart refuses search nodes that are fewer than the copies, and accepts a release without search nodes. */}}
+{{- $refused = gt $nodes 1 }}
+{{- if $refused }}
+
+The search pools have {{ $nodes }} nodes and servingPolicy.replicaCount is {{ $copies }}. Until a search node is added or the copies are
+lowered, a node that holds copies does not become safe to remove, and the chart refuses a release with fewer search
+nodes than copies, also when engine-node status reports "SafeToRemove": true for a node without copies.
+{{- else }}
+
+The search pools have 1 node and servingPolicy.replicaCount is {{ $copies }}, so a node that holds copies does not become safe to
+remove until a search node is added.
+{{- end }}
+{{- end }}
+{{- end }}
+
+For the last node of {{ .name }}:
+
+  printf '%s' {{ $node }} | {{ $execStdin }} engine-node drain --configuration /dev/stdin
+  printf '%s' {{ $node }} | {{ $execStdin }} engine-node status --configuration /dev/stdin
+
+{{- if $refused }}
+
+After a search node is added or the copies are lowered, and once the status reports it, the values lower
+search.pools.{{ .pool }}.replicas to {{ .remaining }} and a helm upgrade removes the pod.
+{{- else }}
+
+Once the status reports it, the values lower search.pools.{{ .pool }}.replicas to {{ .remaining }} and a helm upgrade removes the pod.
+{{- end }}
+The removed node's volume claim stays. A later scale-up that uses the pod's name again brings the node back active.
+{{- end }}
+{{- else }}
+
+The toolbox is disabled (toolbox.enabled is false), and no other pod of the release holds the deployment login. The
+operator commands need the toolbox: without it engine-node drain cannot prepare a search node for removal, and
+engine-node status, serving-status, artifact-storage status, failed-events, api-key, service-account, oauth-connection,
+connections apply, network-policy and recovery issue cannot run in this release.
+{{- end }}
+{{- if (.Values.keycloak).enabled }}
+{{- $addresses := include "corfedo.keycloak.addresses" . | fromYaml }}
+
+Keycloak is served at {{ $addresses.origin }} and offered at {{ $addresses.workspaceOrigin }}/setup as the bundled account
+service. Its pod sets Keycloak up at every start and is ready once the deployment client exists and the realm migrations
+are applied:
+
+  kubectl rollout status deployment --namespace {{ .Release.Namespace }} {{ include "corfedo.keycloak.name" . }} --timeout=15m
+{{- end }}
+{{- /* What helm uninstall leaves in the namespace: the claims of the StatefulSets' claim templates and the certificates' Secrets. */}}
+{{- $claims := list }}
+{{- range $kind := list "search" "indexer" }}
+{{- $pools := (index $.Values $kind).pools | default dict }}
+{{- range $pool := keys $pools | sortAlpha }}
+{{- if not (kindIs "invalid" (index $pools $pool)) }}
+{{- $claims = append $claims (printf "data-%s-ORDINAL" (include "corfedo.engine.poolName" (dict "root" $ "kind" $kind "pool" $pool))) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $secrets := list }}
+{{- range $name, $identity := include "corfedo.workload.profiles" . | fromYaml }}
+{{- $secrets = append $secrets (printf "%s-%s-workload" (include "corfedo.fullname" $) $name) }}
+{{- end }}
+{{- $generated := list }}
+{{- range $kind, $name := (include "corfedo.installationSecrets" . | fromYaml).generate }}
+{{- $generated = append $generated $name }}
+{{- end }}
+{{- $postgresql := "" }}
+{{- if (.Values.postgresql).enabled }}
+{{- $postgresql = printf "data-%s-0" (include "corfedo.postgresql.name" .) }}
+{{- end }}
+
+helm uninstall keeps, in the namespace {{ .Release.Namespace }}:
+
+  the volume claim of every pod a pool of search nodes or indexers has had, also of pods and pools removed since:
+    {{ join ", " $claims }}
+  {{- with $postgresql }}
+  the PostgreSQL server's data in the volume claim {{ . }}
+  {{- end }}
+  the Secrets of the profiles' workload certificates with their private keys, which cert-manager keeps when a
+  Certificate is deleted unless it runs with --enable-certificate-owner-ref:
+    {{ join ", " $secrets }}
+  {{- with $generated }}
+  the installation secrets the chart created, which a new installation of {{ $.Release.Name }} uses again; the secrets the
+  database stores cannot be decrypted without them, so back them up together with the database:
+    {{ join ", " (sortAlpha .) }}
+  {{- end }}
+
+After an uninstall these commands remove the claims, their data with them, and the certificates' Secrets:
+
+  kubectl delete pvc --namespace {{ .Release.Namespace }} --selector '{{ printf "app.kubernetes.io/name=%s,app.kubernetes.io/instance=%s" (include "corfedo.name" .) .Release.Name }},app.kubernetes.io/component in (search, indexer)'
+  {{- with $postgresql }}
+  kubectl delete pvc --namespace {{ $.Release.Namespace }} {{ . }}
+  {{- end }}
+  kubectl delete secret --namespace {{ .Release.Namespace }} {{ join " " $secrets }}
+{{- $issuer := include "corfedo.workload.issuerRef" . | fromYaml }}
+
+The issuer {{ $issuer.kind }} {{ $issuer.name }} ({{ $issuer.group }}) signs the workload certificates of this release only, and no
+CertificateRequestPolicy besides the release's own selects it for the namespace {{ .Release.Namespace }}. approver-policy denies a
+request that a policy selects and none allows, so another policy for this issuer and namespace that applies to
+cert-manager's ServiceAccount denies a profile's first request when it is evaluated before the release's policies are
+ready, and cert-manager requests a denied Certificate again only after a long back-off.
+{{- if not (.Values.workload.approvalPolicies).create }}
+
+The chart rendered no approval policies (workload.approvalPolicies.create is false), and cert-manager issues no workload
+certificate without one. Each requester below needs a CertificateRequestPolicy that allows what is listed for it and no
+CA certificate, and a Role and RoleBinding in the namespace that let it use the policy (the verb use on
+certificaterequestpolicies of policy.cert-manager.io). The policies select
+
+  the issuer {{ $issuer.kind }} {{ $issuer.name }} ({{ $issuer.group }})
+  the namespace {{ .Release.Namespace }}
+{{- range $family := (include "corfedo.workload.families" . | fromYaml).families }}
+
+  system:serviceaccount:{{ $family.requester.namespace }}:{{ $family.requester.name }}
+    URIs: {{ join ", " $family.uris }}
+    {{- with $family.dnsNames }}
+    DNS names: {{ join ", " . }}
+    {{- end }}
+    usages: {{ join ", " $family.usages }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,110 @@
+# The platform profiles the chart deploys and what the process of each one is given. Every profile serves health on the
+# public listener (8080) and receives the invocation lifetime, its database connections and its connection budget.
+#
+# logins          connection string name -> the database login it connects as (database.logins)
+# keyDirectory    mounts the secret key directory (Secrets:KeyDirectory)
+# workload        mounts the profile's workload certificate, its key and the trust bundle (Workload)
+# listeners       public: a ClusterIP Service on 8080 for the ingress
+#                 internal: the mutual TLS listener of the profile's operations on 8443, behind a headless Service
+#                 engine: Control's mutual TLS listener for engine nodes on 8444, behind a ClusterIP Service
+# calls           the profiles it calls (Workload:Addresses)
+# hosting         receives the public addressing (Hosting)
+# trustedProxies  receives Hosting:TrustedProxies; the ingress forwards the client address and scheme to it
+# storage         receives the shared storage (Storage)
+# oauth           keySet: the issuer's private key set; verificationKeySet: its public verification set
+# setupSecret     mounts the installation's setup secret (Access:Setup:SecretFile) and, with keycloak.enabled, receives the
+#                 chart's Keycloak as the bundled account service of setup (Access:Setup:BundledProvider) with its
+#                 client secret as a file
+# issuerEgress    receives the issuer egress mode (Identity:IssuerEgress:Mode) when issuerEgress.mode is set
+# apps            receives the deployment's Slack and Teams apps; appSecrets lists the secret files the profile reads
+web:
+  logins: {Corfedo: runtime, Authentication: authentication}
+  keyDirectory: true
+  workload: true
+  listeners: [public]
+  calls: [gateway, ai-api]
+  hosting: true
+  trustedProxies: true
+  setupSecret: true
+  issuerEgress: true
+issuer:
+  logins: {Corfedo: issuer, Authentication: issuer}
+  keyDirectory: true
+  workload: true
+  listeners: [public]
+  calls: [gateway]
+  hosting: true
+  trustedProxies: true
+  oauth: keySet
+  issuerEgress: true
+api:
+  logins: {Corfedo: validation}
+  workload: true
+  listeners: [public]
+  calls: [gateway, ai-api]
+  hosting: true
+  trustedProxies: true
+  oauth: verificationKeySet
+mcp:
+  logins: {Corfedo: validation}
+  workload: true
+  listeners: [public]
+  calls: [gateway, ai-api]
+  hosting: true
+  trustedProxies: true
+  oauth: verificationKeySet
+scim:
+  logins: {Corfedo: runtime}
+  listeners: [public]
+  hosting: true
+  trustedProxies: true
+webhooks:
+  logins: {Corfedo: webhooks}
+  keyDirectory: true
+  listeners: [public]
+  hosting: true
+  trustedProxies: true
+  apps: true
+  appSecrets: [slackSigningSecret]
+gateway:
+  logins: {Corfedo: runtime}
+  keyDirectory: true
+  workload: true
+  listeners: [internal]
+  hosting: true
+  issuerEgress: true
+  apps: true
+  appSecrets: [slackClientSecret, teamsCredential]
+control:
+  logins: {Corfedo: runtime}
+  keyDirectory: true
+  workload: true
+  listeners: [engine]
+  storage: true
+worker:
+  logins: {Corfedo: runtime}
+  keyDirectory: true
+  storage: true
+ai-api:
+  logins: {Corfedo: runtime}
+  keyDirectory: true
+  workload: true
+  listeners: [internal]
+ai-executor:
+  logins: {Corfedo: runtime}
+  keyDirectory: true
+  workload: true
+  calls: [gateway, ai-scripts]
+ai-scripts:
+  logins: {Corfedo: runtime}
+  workload: true
+  listeners: [internal]
+  calls: [gateway]
+integrations:
+  logins: {Corfedo: runtime}
+  keyDirectory: true
+  workload: true
+  calls: [ai-api]
+  hosting: true
+  apps: true
+  appSecrets: [teamsCredential]

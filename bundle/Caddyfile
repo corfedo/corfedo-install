@@ -1,0 +1,21 @@
+# Terminates TLS for the workspace host and the bundled account service on auth.{workspace host}. Values come from the
+# container environment; CORFEDO_TLS is `internal` (Caddy's local CA), an email address (Let's Encrypt) or a certificate
+# and key path under /certs/site.
+{
+	https_port {$CORFEDO_HTTPS_PORT}
+	auto_https disable_redirects
+}
+
+{$CORFEDO_HOST} {
+	tls {$CORFEDO_TLS}
+	# The platform serves HTTPS with its workload certificate; Caddy validates it against the workload CA.
+	reverse_proxy https://platform:8081 {
+		transport http {
+			tls_trust_pool file /certs/workload-ca.crt
+			tls_server_name platform
+		}
+	}
+}
+
+# auth.{workspace host} with the bundled account service; nothing with the organization's own provider.
+import sites/auth-{$CORFEDO_IDENTITY_PROVIDER}.caddy

@@ -1,0 +1,255 @@
+{{- if (.Values.keycloak).enabled }}
+{{- $root := . }}
+{{- $keycloak := .Values.keycloak }}
+{{- $name := include "corfedo.keycloak.name" . }}
+{{- $labels := dict "root" $root "component" "keycloak" }}
+{{- $secrets := include "corfedo.keycloak.secretsPath" . }}
+{{- $realm := include "corfedo.keycloak.realm" . | fromYaml }}
+{{- $addresses := include "corfedo.keycloak.addresses" . | fromYaml }}
+{{- $database := include "corfedo.keycloak.database" . | fromYaml }}
+{{- $firstUser := $keycloak.firstUser | default dict }}
+{{- $firstUserEmail := required "keycloak.firstUser.email is required with keycloak.enabled: the email address of the realm's first account." $firstUser.email }}
+{{- $migrations := include "corfedo.keycloak.migrations" . | fromYaml }}
+{{- $configuration := merge (dict
+    "realm.json" (.Files.Get "files/keycloak/realm.json")
+    "start.sh" (.Files.Get "files/keycloak-start.sh")
+    "setup.sh" (.Files.Get "files/keycloak-setup.sh")
+    "migrations" (empty $migrations.list | ternary "" (printf "%s\n" $migrations.list))) ($migrations.files | default dict) }}
+{{- $setupPath := "/etc/corfedo/keycloak/setup" }}
+{{- $setupComplete := "/tmp/corfedo-keycloak-setup-complete" }}
+{{- $setupSession := "/run/corfedo/keycloak-setup" }}
+---
+# The realm of the install bundle, which Keycloak imports at its first start, the scripts the two containers of the pod
+# start with, and for the setup the list of the bundle's realm migrations and their files.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+data:
+  {{- range $file, $content := $configuration }}
+  {{ $file }}: |
+    {{- $content | nindent 4 }}
+  {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "corfedo.selectorLabels" $labels | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ include "corfedo.keycloak.port" . }}
+      targetPort: http
+---
+# One Keycloak without replicas or backup, for evaluation and tests. Its pod has two containers of the Keycloak image:
+# keycloak runs the server, and setup signs in to it over the pod's loopback address, sets it up and then waits. Both start
+# together, since the setup needs the running server, and the pod is ready when the server serves the realm and the setup
+# has finished.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "corfedo.labels" $labels | nindent 4 }}
+spec:
+  replicas: 1
+  # One instance at a time: a second one would need its own share of the database's connections and a path to the first.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "corfedo.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "corfedo.selectorLabels" $labels | nindent 8 }}
+      annotations:
+        # The containers read the ConfigMap when they start, so a change of its content replaces the pod.
+        checksum/configuration: {{ toJson $configuration | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      # Service variables of a release whose name starts with kc would fall under Keycloak's KC_ configuration prefix.
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The user keycloak of the image; secret files are readable through the group.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: keycloak
+          image: {{ include "corfedo.keycloak.image" . }}
+          imagePullPolicy: {{ ($keycloak.image).pullPolicy }}
+          command: [bash, /etc/corfedo/keycloak/start.sh]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: JAVA_OPTS_KC_HEAP
+              value: "-Xms64m -Xmx512m"
+            - name: KC_DB_URL
+              value: {{ printf "jdbc:postgresql://%s:%s/%s" $database.host $database.port $database.name | quote }}
+            - name: KC_DB_USERNAME
+              value: {{ $database.username | quote }}
+            - name: KC_DB_POOL_MAX_SIZE
+              value: {{ $database.poolSize | quote }}
+            # TLS ends at the ingress, which forwards plain HTTP with the client address and scheme.
+            - name: KC_HOSTNAME
+              value: {{ $addresses.origin | quote }}
+            - name: KC_HTTP_ENABLED
+              value: "true"
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
+            # The realm import's placeholders that are no secrets: the workspace origin, whose sign-in callbacks the realm
+            # registers, and the first account.
+            - name: CORFEDO_ORIGIN
+              value: {{ $addresses.workspaceOrigin | quote }}
+            - name: CORFEDO_FIRST_USER_EMAIL
+              value: {{ $firstUserEmail | quote }}
+            - name: CORFEDO_FIRST_USER_FIRST_NAME
+              value: {{ $firstUser.firstName | default "" | quote }}
+            - name: CORFEDO_FIRST_USER_LAST_NAME
+              value: {{ $firstUser.lastName | default "" | quote }}
+            # Read by start.sh.
+            - name: CORFEDO_KEYCLOAK_SECRETS
+              value: {{ $secrets | quote }}
+            - name: CORFEDO_KEYCLOAK_BOOTSTRAP_ADMIN
+              value: {{ include "corfedo.keycloak.bootstrapAdmin" . | quote }}
+          ports:
+            - name: http
+              containerPort: {{ include "corfedo.keycloak.port" . }}
+          # Ready once the realm is served, which follows the first start's import.
+          readinessProbe:
+            httpGet:
+              path: {{ printf "/realms/%s" $realm.name | quote }}
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          {{- with $keycloak.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: secrets
+              mountPath: {{ $secrets }}
+              readOnly: true
+            - name: configuration
+              mountPath: /etc/corfedo/keycloak/start.sh
+              subPath: start.sh
+              readOnly: true
+            - name: configuration
+              mountPath: /opt/keycloak/data/import/corfedo.json
+              subPath: realm.json
+              readOnly: true
+        # The setup of this pod's Keycloak, at every start of the container: setup.sh creates the deployment client as the
+        # bootstrap administrator, removes that administrator and applies the realm migrations, then waits for the pod's end.
+        # A setup that fails ends the container with an error, and the kubelet starts it again.
+        - name: setup
+          image: {{ include "corfedo.keycloak.image" . }}
+          imagePullPolicy: {{ ($keycloak.image).pullPolicy }}
+          command: [bash, {{ printf "%s/setup.sh" $setupPath }}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: CORFEDO_KEYCLOAK_PORT
+              value: {{ include "corfedo.keycloak.port" . | quote }}
+            - name: CORFEDO_KEYCLOAK_REALM
+              value: {{ $realm.name | quote }}
+            - name: CORFEDO_KEYCLOAK_CLIENT
+              value: {{ $realm.client | quote }}
+            - name: CORFEDO_KEYCLOAK_BOOTSTRAP_ADMIN
+              value: {{ include "corfedo.keycloak.bootstrapAdmin" . | quote }}
+            - name: CORFEDO_KEYCLOAK_DEPLOYMENT_CLIENT
+              value: {{ include "corfedo.keycloak.deploymentClient" . | quote }}
+            - name: CORFEDO_KEYCLOAK_SECRETS
+              value: {{ $secrets | quote }}
+            - name: CORFEDO_KEYCLOAK_SETUP
+              value: {{ $setupPath | quote }}
+            - name: CORFEDO_KEYCLOAK_SETUP_COMPLETE
+              value: {{ $setupComplete | quote }}
+            - name: CORFEDO_KEYCLOAK_SESSION
+              value: {{ $setupSession | quote }}
+            - name: CORFEDO_FIRST_USER_EMAIL
+              value: {{ $firstUserEmail | quote }}
+            # The placeholders of the migration files.
+            - name: CORFEDO_ORIGIN
+              value: {{ $addresses.workspaceOrigin | quote }}
+            - name: CORFEDO_AUTH_ORIGIN
+              value: {{ $addresses.origin | quote }}
+            - name: CORFEDO_HOST
+              value: {{ $addresses.workspaceHost | quote }}
+          # Ready once setup.sh has finished in this start of the container: the file is in the container's own file
+          # system, so a container that starts again begins without it.
+          readinessProbe:
+            exec:
+              command: [test, -f, {{ $setupComplete }}]
+            periodSeconds: 5
+          {{- with ($keycloak.setup).resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: setup-secrets
+              mountPath: {{ $secrets }}
+              readOnly: true
+            - name: configuration
+              mountPath: {{ $setupPath }}
+              readOnly: true
+            - name: setup-session
+              mountPath: {{ $setupSession }}
+      volumes:
+        # Each container mounts the secrets it reads and no others.
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- include "corfedo.keycloak.secretSource" (dict "root" $root "value" "keycloak.database.password" "reference" ($keycloak.database).password "path" "database-password") | nindent 14 }}
+              {{- include "corfedo.keycloak.secretSource" (dict "root" $root "value" "keycloak.client.secret" "reference" ($keycloak.client).secret "path" "client-secret") | nindent 14 }}
+              {{- include "corfedo.keycloak.secretSource" (dict "root" $root "value" "keycloak.bootstrapAdmin.password" "reference" ($keycloak.bootstrapAdmin).password "path" "bootstrap-password") | nindent 14 }}
+              {{- include "corfedo.keycloak.secretSource" (dict "root" $root "value" "keycloak.firstUser.password" "reference" $firstUser.password "path" "first-user-password") | nindent 14 }}
+        - name: setup-secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- include "corfedo.keycloak.secretSource" (dict "root" $root "value" "keycloak.bootstrapAdmin.password" "reference" ($keycloak.bootstrapAdmin).password "path" "bootstrap-password") | nindent 14 }}
+              {{- include "corfedo.keycloak.secretSource" (dict "root" $root "value" "keycloak.deploymentClient.secret" "reference" ($keycloak.deploymentClient).secret "path" "deployment-secret") | nindent 14 }}
+        # The deployment client's kcadm.sh session, which holds its secret and a token, in memory only.
+        - name: setup-session
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: configuration
+          configMap:
+            name: {{ $name }}
+      {{- with $keycloak.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $keycloak.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $keycloak.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
