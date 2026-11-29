@@ -1,0 +1,3 @@
+# Vite dependency cache and the release output of scripts/package.sh.
+.vite/
+/dist/
