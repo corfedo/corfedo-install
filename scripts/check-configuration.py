@@ -4,9 +4,10 @@
 bundle/compose.yaml, with the keys of every env file a service may select, or, with --manifest, the containers of a
 rendered chart that are named platform, every container and init container of its setup Job, the Job with the label
 corfedo.ai/job=setup, each of which runs the operator command its arguments give, and the container named toolbox, in
-which any operator command runs (PyYAML reads the manifest; - is standard input). The engine containers of the chart's search and indexer pods are not platform processes: their CORFEDO_
-variables are the engine's, which the platform does not describe, and are not checked. The description comes from the
-image or, with --description, from a file that describe-configuration wrote.
+which any operator command runs (PyYAML reads the manifest; - is standard input). The engine containers of the chart's
+search and indexer pods are not platform processes: their CORFEDO_ variables are the engine's, which the platform does
+not describe, and are not checked. The description comes from the image or, with --description, from a file that
+describe-configuration wrote.
 
 Usage: scripts/check-configuration.py [PLATFORM_IMAGE] [--description FILE] [--manifest FILE]
 """
