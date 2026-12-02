@@ -2,8 +2,8 @@ apiVersion: v2
 name: corfedo
 description: Self-hosted Corfedo on Kubernetes, one workload per platform profile.
 type: application
-version: 0.1.0-dev.2
-appVersion: 0.1.0-dev.2
+version: 0.0.1
+appVersion: 0.0.1
 # Pods delay their stop with the preStop sleep action.
 kubeVersion: ">=1.30.0-0"
 home: https://corfedo.ai

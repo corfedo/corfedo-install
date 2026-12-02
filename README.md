@@ -30,8 +30,6 @@ This repository holds what runs it on your own infrastructure:
 curl -fsSL https://get.corfedo.ai | sh
 ```
 
-The install command needs the first Corfedo release, which is not published yet.
-
 Check the [requirements](https://docs.corfedo.ai/operate/single-host/#requirements) first. When the installer finishes,
 open the address it prints and enter the setup secret. There you create the workspace and set up sign-in, then add
 repositories in the workspace. To install without questions, pass the answers as flags:

@@ -16,7 +16,8 @@ Operator behavior is in `docs/operator.md`.
   login theme of the bundled Keycloak (Keycloakify, React, Tailwind; login pages only). Preview pages with `npm run dev`
   (`/?page=login.ftl`); the theme follows the platform UI's visual design.
 - `scripts/package.sh` - builds a release: the bundle archive with this commit's `install.sh` (installations keep it as
-  their local installer), its SHA-256 file, and the `get.corfedo.ai` site serving the same `install.sh`. It runs
+  their local installer), its SHA-256 file, the Helm chart package, and the `get.corfedo.ai` site serving the same
+  `install.sh`. The bundle's version is the chart's `version` and `appVersion` and the release tag's. It runs
   `scripts/check-configuration.py` against the pinned platform image first.
 - `wrangler.jsonc` - the `get.corfedo.ai` site: a Cloudflare Worker named `corfedo-get` serving `dist/site` (static assets
   only). The release workflow deploys it for a release tag without a prerelease suffix.
@@ -46,8 +47,10 @@ Operator behavior is in `docs/operator.md`.
   pod imports the bundle's realm and its second container (`files/keycloak-setup.sh`, `kcadm.sh` over the pod's loopback
   address as the deployment migration client) applies the bundle's `keycloak.migration` steps at every start of the pod,
   which is ready afterwards. Helm follows the links, and a packaged chart holds the files.
-- `.github/workflows/release.yml` - on a `vX.Y.Z` tag, publishes the Corfedo Keycloak image, packages, publishes the
-  GitHub release and deploys the site (prerelease tags skip the site).
+- `.github/workflows/release.yml` - on a `vX.Y.Z` tag, publishes the Corfedo Keycloak image when its tag (the Keycloak
+  version it is built on) is not published yet, packages, pushes the chart to `oci://ghcr.io/corfedo/charts`, publishes
+  the GitHub release and deploys the site (prerelease tags skip the site). A published Keycloak image tag is never
+  replaced: a change of the image needs a new tag in `bundle/release.env`.
 
 ## Rules
 

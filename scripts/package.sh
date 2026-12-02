@@ -1,8 +1,9 @@
 #!/bin/sh
 # Builds a release into OUTPUT_DIRECTORY: corfedo-bundle.tar.gz (bundle/ with this commit's install.sh and the component
-# images pinned by digest), its SHA-256 file, and site/ for get.corfedo.ai, which serves the same install.sh. It fails when
-# a platform service in bundle/compose.yaml sets a CORFEDO_ key that the pinned platform image does not declare for it.
-# RELEASE_TAG, when set, must name the version in bundle/bundle.json.
+# images pinned by digest), its SHA-256 file, the Helm chart package corfedo-<version>.tgz, and site/ for get.corfedo.ai,
+# which serves the same install.sh. It fails when a platform service in bundle/compose.yaml sets a CORFEDO_ key that the
+# pinned platform image does not declare for it. The chart's version and appVersion are the bundle's version; RELEASE_TAG,
+# when set, must name it.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:?Usage: scripts/package.sh OUTPUT_DIRECTORY}
@@ -10,6 +11,10 @@ out=${1:?Usage: scripts/package.sh OUTPUT_DIRECTORY}
 version=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$root/bundle/bundle.json")
 [ -n "$version" ] || { echo 'bundle/bundle.json has no version.' >&2; exit 1; }
 [ -z "${RELEASE_TAG:-}" ] || [ "$RELEASE_TAG" = "v$version" ] || { echo "Tag $RELEASE_TAG does not match version $version." >&2; exit 1; }
+for field in version appVersion; do
+    chart=$(sed -n "s/^$field: *//p" "$root/charts/corfedo/Chart.yaml")
+    [ "$chart" = "$version" ] || { echo "The chart's $field is $chart, not $version." >&2; exit 1; }
+done
 
 mkdir -p "$out"
 stage=$out/bundle
@@ -33,6 +38,8 @@ python3 "$root/scripts/check-configuration.py" "$platform_image"
 tar -czf "$out/corfedo-bundle.tar.gz" -C "$stage" .
 if command -v sha256sum >/dev/null 2>&1; then (cd "$out" && sha256sum corfedo-bundle.tar.gz > corfedo-bundle.tar.gz.sha256)
 else (cd "$out" && shasum -a 256 corfedo-bundle.tar.gz > corfedo-bundle.tar.gz.sha256); fi
+# The chart package holds the files its links in charts/corfedo/files point to.
+helm package "$root/charts/corfedo" --destination "$out" >/dev/null
 
 # get.corfedo.ai answers / with the installer as plain text.
 mkdir "$out/site"
