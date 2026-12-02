@@ -33,15 +33,15 @@ curl -fsSL https://get.corfedo.ai | sh
 The install command needs the first Corfedo release, which is not published yet.
 
 Check the [requirements](https://docs.corfedo.ai/operate/single-host/#requirements) first. When the installer finishes,
-open the address it prints and enter the setup secret. There you create the workspace, set up sign-in and add
-repositories. To install without questions, pass the answers as flags:
+open the address it prints and enter the setup secret. There you create the workspace and set up sign-in, then add
+repositories in the workspace. To install without questions, pass the answers as flags:
 
 ```sh
-curl -fsSL https://get.corfedo.ai | sh -s install --host corfedo.example.com --tls acme \
+curl -fsSL https://get.corfedo.ai | sh -s -- install --host corfedo.example.com --tls acme \
   --acme-email ops@example.com --identity bundled --admin-email ada@example.com --yes
 ```
 
-The installer keeps a copy of itself in the installation directory, `~/corfedo` by default. Use it to update, check
+Use `install.sh` in the installation directory, `~/corfedo` by default, to update, check
 status, renew Corfedo's internal certificates, take and restore recovery sets, clean up and uninstall:
 
 ```sh
@@ -57,7 +57,7 @@ sh ~/corfedo/install.sh status
 - [Installer reference](https://docs.corfedo.ai/reference/installer/)
 - [Operating an installation](docs/operator.md): updates, certificates, recovery sets, cleanup and uninstall
 
-## Repository layout
+## Installer, Compose bundle and Helm chart
 
 - `install.sh` - the installer (POSIX `sh`).
 - `bundle/` - the static files of a release: `compose.yaml`, `Caddyfile`, `keycloak/realm.json`, `bundle.json` (version,
@@ -70,9 +70,7 @@ sh ~/corfedo/install.sh status
 
 ## Related repositories
 
-- [corfedo-platform](https://github.com/corfedo/corfedo-platform) and
-  [corfedo-search](https://github.com/corfedo/corfedo-search): the platform and the search engine this repository
-  installs
+- [corfedo-search](https://github.com/corfedo/corfedo-search): the search engine this repository installs
 - [corfedo-dotnet-sdk](https://github.com/corfedo/corfedo-dotnet-sdk), [corfedo-python-sdk](https://github.com/corfedo/corfedo-python-sdk)
   and [corfedo-typescript-sdk](https://github.com/corfedo/corfedo-typescript-sdk): clients for Corfedo's public API
   and integrations for AI frameworks
