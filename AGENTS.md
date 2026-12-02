@@ -7,8 +7,10 @@ Operator behavior is in `docs/operator.md`.
 ## Layout
 
 - `install.sh` - one POSIX `sh` script (`dash` and `bash --posix` compatible). Answers come from `/dev/tty` or flags.
-- `bundle/compose.yaml`, `bundle/Caddyfile`, `bundle/sites/`, `bundle/keycloak/realm.json` - static definitions; values come
-  from the installation's `.env` and the release's `release.env` through environment placeholders.
+- `bundle/compose.yaml`, `bundle/Caddyfile`, `bundle/sites/`, `bundle/identity/`, `bundle/keycloak/realm.json` - static
+  definitions; values come from the installation's `.env` and the release's `release.env` through environment
+  placeholders. A choice selects a file by its `.env` value: `CORFEDO_IDENTITY_PROVIDER` selects Caddy's
+  `sites/auth-<choice>.caddy` and the platform's `identity/<choice>.env`.
 - `bundle/bundle.json` - release version, supported starting versions, the data volumes of a recovery set
   (`recoveryVolumes`) and the ordered, cumulative migration steps.
 - `bundle/release.env` - the release's component images; tags are pinned to digests when a release is packaged.

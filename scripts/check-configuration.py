@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Checks that every CORFEDO_ key of every platform process is under a configuration section that the platform declares
 (describe-configuration) for the process's serving profile or operator command. The processes are the platform services of
-bundle/compose.yaml or, with --manifest, the containers of a rendered chart that are named platform, every container
-and init container of its setup Job, the Job with the label corfedo.ai/job=setup, each of which runs the operator command
-its arguments give, and the container named toolbox, in which any operator command runs (PyYAML reads the manifest; - is
-standard input). The engine containers of the chart's search and indexer pods are not platform processes: their CORFEDO_
+bundle/compose.yaml, with the keys of every env file a service may select, or, with --manifest, the containers of a
+rendered chart that are named platform, every container and init container of its setup Job, the Job with the label
+corfedo.ai/job=setup, each of which runs the operator command its arguments give, and the container named toolbox, in
+which any operator command runs (PyYAML reads the manifest; - is standard input). The engine containers of the chart's search and indexer pods are not platform processes: their CORFEDO_
 variables are the engine's, which the platform does not describe, and are not checked. The description comes from the
 image or, with --description, from a file that describe-configuration wrote.
 
@@ -12,6 +12,7 @@ Usage: scripts/check-configuration.py [PLATFORM_IMAGE] [--description FILE] [--m
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -67,12 +68,25 @@ def describe(image):
     return json.loads(described.stdout)
 
 
+def env_file_variables(path):
+    """The variable names of a service env_file whose path may hold ${...}: those of every bundle file the path matches, which
+    is one file per choice (identity/${CORFEDO_IDENTITY_PROVIDER}.env is identity/bundled.env and identity/own.env)."""
+    pattern = re.sub(r'\$\{[^}]*\}', '*', path)
+    files = sorted(Path(pattern).parent.glob(Path(pattern).name))
+    if not files: sys.exit(f'No bundle file matches the env_file {path}.')
+    return [line.split('=', 1)[0].strip() for file in files for line in file.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith('#')]
+
+
 def compose_processes():
-    """The platform services of the bundle as (name, command, variable names)."""
-    # Only the keys matter, so the file is read without interpolation and needs no installation values.
+    """The platform services of the bundle as (name, command, variable names), with the variables of their env files."""
+    # Only the keys matter, so the file is read without interpolation and needs no installation values; Compose then
+    # leaves env_file paths unresolved and unread.
     resolved = json.loads(subprocess.check_output(
         ['docker', 'compose', '-f', str(COMPOSE), '--profile', '*', 'config', '--no-interpolate', '--format', 'json'], text=True))
-    return [(name, service.get('command') or [], list(service.get('environment') or {}))
+    return [(name, service.get('command') or [],
+             list(service.get('environment') or {}) + [variable for entry in service.get('env_file') or []
+                                                         for variable in env_file_variables(entry['path'])])
             for name, service in resolved['services'].items() if 'CORFEDO_PLATFORM_IMAGE' in service.get('image', '')]
 
 

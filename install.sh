@@ -256,7 +256,7 @@ fetch_bundle() {
     fi
     # The entry reads only the release's installer and version; the release installer checks its own definitions.
     bundle_files='install.sh bundle.json'
-    [ -z "$release_installer" ] || bundle_files="$bundle_files compose.yaml Caddyfile release.env keycloak/realm.json"
+    [ -z "$release_installer" ] || bundle_files="$bundle_files compose.yaml Caddyfile release.env keycloak/realm.json identity/bundled.env identity/own.env"
     for file in $bundle_files; do
         [ -f "$staged/$file" ] && [ ! -L "$staged/$file" ] || die "The bundle has no $file."
     done
@@ -577,9 +577,6 @@ answer_questions() {
     [ "$tls" != acme ] || env_set CORFEDO_HTTP_PUBLISH "$bind:80"
     if [ "$identity" = bundled ]; then
         env_set COMPOSE_PROFILES caddy,keycloak
-        env_set CORFEDO_BUNDLED_ISSUER "$auth_origin/realms/corfedo"
-        env_set CORFEDO_BUNDLED_CLIENT_ID corfedo-web
-        env_set CORFEDO_BUNDLED_CLIENT_SECRET_FILE /secrets/bundled-client-secret
     else
         env_set COMPOSE_PROFILES caddy
     fi

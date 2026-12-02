@@ -118,6 +118,8 @@ services:
   platform:
     <<: *platform
     command: [serve, --profile, combined]
+    # The settings of the sign-in choice: identity/bundled.env or identity/own.env.
+    env_file: ["./identity/${CORFEDO_IDENTITY_PROVIDER:?Run the installer}.env"]
     # A running container keeps the trust file it started with; the installer passes the file's digest, so Compose
     # recreates the platform whenever the file changed, also on the run after one that failed.
     labels:
@@ -132,10 +134,6 @@ services:
       CORFEDO_Browser__Https__Certificate: /certs/platform.crt
       CORFEDO_Browser__Https__Key: /certs/platform.key
       CORFEDO_Access__Setup__SecretFile: /secrets/setup-secret
-      # Empty without the bundled account service; /setup then offers only the provider templates.
-      CORFEDO_Access__Setup__BundledProvider__Issuer: ${CORFEDO_BUNDLED_ISSUER:-}
-      CORFEDO_Access__Setup__BundledProvider__ClientId: ${CORFEDO_BUNDLED_CLIENT_ID:-}
-      CORFEDO_Access__Setup__BundledProvider__ClientSecretFile: ${CORFEDO_BUNDLED_CLIENT_SECRET_FILE:-}
       # Clients sign in with Client ID Metadata Document URLs, which the issuer fetches over the internet.
       CORFEDO_Identity__OAuth__ClientMetadata__Enabled: "true"
       CORFEDO_Identity__OAuth__KeySetFile: /secrets/oauth/keys.json
