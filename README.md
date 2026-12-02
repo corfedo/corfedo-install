@@ -19,10 +19,10 @@
 across your code hosts and answers searches and questions across them, for people and coding agents.
 This repository holds what runs it on your own infrastructure:
 
-- **One Docker host:** `install.sh` installs PostgreSQL, the Corfedo platform, an engine indexer and search node,
-  Caddy for HTTPS and, optionally, Keycloak as the bundled account service, as one Docker Compose installation.
-- **Kubernetes:** the Helm chart in [`charts/corfedo`](charts/corfedo) runs the platform profiles, search node and
-  indexer pools, and an optional bundled Keycloak.
+- **One Docker host:** `install.sh` installs Corfedo with its PostgreSQL database and HTTPS as one Docker Compose
+  installation, optionally with Keycloak as the bundled account service.
+- **Kubernetes:** the Helm chart in [`charts/corfedo`](charts/corfedo) runs Corfedo on your cluster, optionally with
+  a bundled Keycloak.
 
 ## Install
 
@@ -30,19 +30,19 @@ This repository holds what runs it on your own infrastructure:
 curl -fsSL https://get.corfedo.ai | sh
 ```
 
-The installer works with the first Corfedo release; until then the release it downloads does not exist yet.
+The install command needs the first Corfedo release, which is not published yet.
 
-The installer checks the host, asks for the address, certificates and sign-in, starts Corfedo and prints the address
-and setup secret. Everything else (the workspace, sign-in and sources) is set up in the browser at `/setup`. Every
-answer is also a flag, so an installation can run without questions:
+Check the [requirements](https://docs.corfedo.ai/operate/single-host/#requirements) first. When the installer finishes,
+open the address it prints and enter the setup secret. There you create the workspace, set up sign-in and add
+repositories. To install without questions, pass the answers as flags:
 
 ```sh
-sh install.sh install --host corfedo.example.com --tls acme --acme-email ops@example.com \
-  --identity bundled --admin-email ada@example.com --yes
+curl -fsSL https://get.corfedo.ai | sh -s install --host corfedo.example.com --tls acme \
+  --acme-email ops@example.com --identity bundled --admin-email ada@example.com --yes
 ```
 
-The same script updates, renews workload certificates, reports status, takes and restores recovery sets, cleans up and
-uninstalls:
+The installer keeps a copy of itself in the installation directory, `~/corfedo` by default. Use it to update, check
+status, renew Corfedo's internal certificates, take and restore recovery sets, clean up and uninstall:
 
 ```sh
 sh ~/corfedo/install.sh update
@@ -57,7 +57,7 @@ sh ~/corfedo/install.sh status
 - [Installer reference](https://docs.corfedo.ai/reference/installer/)
 - [Operating an installation](docs/operator.md): updates, certificates, recovery sets, cleanup and uninstall
 
-## Contents
+## Repository layout
 
 - `install.sh` - the installer (POSIX `sh`).
 - `bundle/` - the static files of a release: `compose.yaml`, `Caddyfile`, `keycloak/realm.json`, `bundle.json` (version,
@@ -70,6 +70,9 @@ sh ~/corfedo/install.sh status
 
 ## Related repositories
 
+- [corfedo-platform](https://github.com/corfedo/corfedo-platform) and
+  [corfedo-search](https://github.com/corfedo/corfedo-search): the platform and the search engine this repository
+  installs
 - [corfedo-dotnet-sdk](https://github.com/corfedo/corfedo-dotnet-sdk), [corfedo-python-sdk](https://github.com/corfedo/corfedo-python-sdk)
   and [corfedo-typescript-sdk](https://github.com/corfedo/corfedo-typescript-sdk): clients for Corfedo's public API
   and integrations for AI frameworks
