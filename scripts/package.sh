@@ -2,8 +2,8 @@
 # Builds a release into OUTPUT_DIRECTORY: corfedo-bundle.tar.gz (bundle/ with this commit's install.sh and the component
 # images pinned by digest), its SHA-256 file, the Helm chart package corfedo-<version>.tgz, and site/ for get.corfedo.ai,
 # which serves the same install.sh. It fails when a platform service in bundle/compose.yaml sets a CORFEDO_ key that the
-# pinned platform image does not declare for it. The chart's version and appVersion are the bundle's version; RELEASE_TAG,
-# when set, must name it.
+# pinned platform image does not declare for it. The chart's version and appVersion are the bundle's version, the Corfedo
+# Keycloak image's tag is <Keycloak version of keycloak/Dockerfile>-<that version>, and RELEASE_TAG, when set, names it.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:?Usage: scripts/package.sh OUTPUT_DIRECTORY}
@@ -15,6 +15,11 @@ for field in version appVersion; do
     chart=$(sed -n "s/^$field: *//p" "$root/charts/corfedo/Chart.yaml")
     [ "$chart" = "$version" ] || { echo "The chart's $field is $chart, not $version." >&2; exit 1; }
 done
+# The Corfedo Keycloak image is tagged with the Keycloak version of keycloak/Dockerfile and the release version.
+keycloak=$(sed -n 's|^FROM quay.io/keycloak/keycloak:\([^@ ]*\).*|\1|p' "$root/keycloak/Dockerfile")
+keycloak_image=$(sed -n 's/^CORFEDO_KEYCLOAK_IMAGE=//p' "$root/bundle/release.env")
+[ -n "$keycloak" ] && [ "${keycloak_image##*:}" = "$keycloak-$version" ] \
+    || { echo "CORFEDO_KEYCLOAK_IMAGE is $keycloak_image; its tag must be $keycloak-$version." >&2; exit 1; }
 
 mkdir -p "$out"
 stage=$out/bundle

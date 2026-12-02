@@ -1,9 +1,9 @@
 name: Release
 # A tag vX.Y.Z publishes the installation release X.Y.Z: the bundle and its checksum as GitHub release assets, the Helm
 # chart as oci://ghcr.io/corfedo/charts/corfedo and a release asset, then the same commit's install.sh on get.corfedo.ai.
-# The job keycloak-image first publishes the Corfedo Keycloak image under the name bundle/release.env gives it, when that
-# tag is not published yet; a published tag is never replaced. The other component images in bundle/release.env must
-# already be published.
+# The job keycloak-image first publishes the Corfedo Keycloak image under the name bundle/release.env gives it
+# (<Keycloak version>-<release version>); a rerun of the workflow does not replace a published tag. The other component
+# images in bundle/release.env must already be published.
 on:
   push:
     tags: ['v*']
@@ -28,7 +28,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      # The image is tagged with its Keycloak version; any answer of the registry other than "not found" stops the job.
+      # A rerun keeps the image that an earlier run published under this release's tag; any answer of the registry other
+      # than "not found" stops the job.
       - name: Published already
         id: published
         run: |
