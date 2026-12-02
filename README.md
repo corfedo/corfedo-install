@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://github.com/corfedo/corfedo-install/actions/workflows/ci.yml"><img src="https://github.com/corfedo/corfedo-install/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <a href="https://docs.corfedo.ai/operate/install/single-host/"><img src="https://img.shields.io/badge/docs-docs.corfedo.ai-783B56.svg" alt="Documentation"></a>
+  <a href="https://docs.corfedo.ai/operate/single-host/"><img src="https://img.shields.io/badge/docs-docs.corfedo.ai-783B56.svg" alt="Documentation"></a>
 </p>
 
 <p align="center"><strong>Install, update and operate self-hosted Corfedo on one Docker host or on Kubernetes.</strong></p>
@@ -51,9 +51,9 @@ sh ~/corfedo/install.sh status
 
 ## Documentation
 
-- [Single-host installation](https://docs.corfedo.ai/operate/install/single-host/) and
-  [requirements](https://docs.corfedo.ai/operate/install/requirements/)
-- [Kubernetes](https://docs.corfedo.ai/operate/install/kubernetes/)
+- [Single-host installation](https://docs.corfedo.ai/operate/single-host/) and
+  [requirements](https://docs.corfedo.ai/operate/single-host/#requirements)
+- [Kubernetes](https://docs.corfedo.ai/operate/kubernetes/)
 - [Installer reference](https://docs.corfedo.ai/reference/installer/)
 - [Operating an installation](docs/operator.md): updates, certificates, recovery sets, cleanup and uninstall
 
