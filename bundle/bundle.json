@@ -1,6 +1,6 @@
 {
-  "version": "0.0.1",
-  "supportedStartingVersions": [],
+  "version": "0.0.3",
+  "supportedStartingVersions": ["0.0.1"],
   "recoveryVolumes": ["postgres", "storage", "caddy"],
   "steps": [
     {"kind": "env.generate", "key": "POSTGRES_PASSWORD"},
