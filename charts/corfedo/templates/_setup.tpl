@@ -2,7 +2,9 @@
 The PostgreSQL connections of the operator commands: the pool of one command holds at most 80 connections, which no
 setting changes, and the connection check counts one command at a time. The setup Job's commands run one after another,
 and the toolbox holds no connection while it waits; the two run commands at once only when an operator starts one in the
-toolbox during an installation, or during an upgrade, whose stopped profiles leave their connections free.
+toolbox while the setup Job runs: during an installation, or during a stopped update, whose stopped profiles leave their
+connections free. During an upgrade whose profiles keep running, the two commands together can hold more connections
+than the check counts.
 */}}
 {{- define "corfedo.operator.connections" -}}80{{- end }}
 
@@ -128,10 +130,27 @@ settings, configuration (whether the command reads a configuration file) and aut
 {{- end }}
 
 {{/*
+The arguments of the setup Job's migrate as setup.update selects them: migrate --rolling for Rolling, migrate for
+Stopped. Takes root; returns a YAML list.
+*/}}
+{{- define "corfedo.setup.migrateArgs" -}}
+{{- $update := (.root.Values.setup).update }}
+{{- if kindIs "invalid" $update }}
+{{- fail "setup.update is required: Rolling, or Stopped for a stopped update." }}
+{{- else if not (has $update (list "Rolling" "Stopped")) }}
+{{- fail (printf "setup.update is %s; it is Rolling, or Stopped for a stopped update." (quote (toString $update))) }}
+{{- else if eq $update "Rolling" }}
+{{- toYaml (list "migrate" "--rolling") }}
+{{- else }}
+{{- toYaml (list "migrate") }}
+{{- end }}
+{{- end }}
+
+{{/*
 The pod of the setup Job: migrate, artifact-storage configure and, with a serving policy, serving-policy configure, the
-last one as the container and the ones before it as init containers. Every command connects as the migrator login; migrate
-also receives the logins each grant set goes to. Takes root, settings, files (the secret files) and configuration (the
-configuration files).
+last one as the container and the ones before it as init containers. A failed command fails the pod, and the Job runs the
+commands again from migrate in a new pod. Every command connects as the migrator login; migrate also receives the logins
+each grant set goes to. Takes root, settings, files (the secret files) and configuration (the configuration files).
 */}}
 {{- define "corfedo.setup.pod" -}}
 {{- $root := .root }}
@@ -148,7 +167,7 @@ configuration files).
     "CORFEDO_Database__Grants__OAuthIssuer" $usernames.issuer
     "CORFEDO_Database__Grants__OAuthValidation" $usernames.validation
     "CORFEDO_Database__Grants__Webhooks" $usernames.webhooks }}
-{{- $commands := list (dict "name" "migrate" "args" (list "migrate") "variables" (list $common $grants)) }}
+{{- $commands := list (dict "name" "migrate" "args" (include "corfedo.setup.migrateArgs" (dict "root" $root) | fromYamlArray) "variables" (list $common $grants)) }}
 {{- range $command := list "artifact-storage" "serving-policy" }}
 {{- $file := printf "%s.json" $command }}
 {{- if hasKey $.configuration $file }}
@@ -156,7 +175,8 @@ configuration files).
     "args" (list $command "configure" "--configuration" (printf "%s/%s" (include "corfedo.setup.configurationPath" $root) $file))) }}
 {{- end }}
 {{- end -}}
-restartPolicy: OnFailure
+# The Job's podFailurePolicy requires Never.
+restartPolicy: Never
 serviceAccountName: {{ include "corfedo.fullname" $root }}-setup
 automountServiceAccountToken: false
 # Service variables of Services named after the release would fall under the CORFEDO_ configuration prefix.

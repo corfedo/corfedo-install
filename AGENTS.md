@@ -30,8 +30,11 @@ Operator behavior is in `docs/operator.md`.
   `SERVICE: KEY is not under a section declared for profile NAME; nearest: SECTION`.
 - `charts/corfedo/` - the Helm chart for Kubernetes: a Deployment,
   ServiceAccount, Service and NetworkPolicy per platform profile, the setup Job (`migrate`, `artifact-storage configure`,
-  `serving-policy configure`; a pre-upgrade hook on upgrades), the toolbox (`toolbox.enabled`: a waiting pod of the
-  platform image with the deployment login, in which the operator commands run with `kubectl exec`), the Ingress, and
+  `serving-policy configure`; a pre-upgrade hook on upgrades; `migrate --rolling` unless `setup.update` is `Stopped`
+  for a stopped update, and a `podFailurePolicy` fails the Job at once when `migrate` refuses, exit code 3, or rejects its
+  arguments, exit code 2), the toolbox
+  (`toolbox.enabled`: a waiting pod of the platform image with the deployment login, in which the operator commands run
+  with `kubectl exec`), the Ingress, and
   a StatefulSet per pool of search nodes and of indexers (`search.pools`, `indexer.pools`), each kind with its
   NetworkPolicy. `files/roles.yaml` lists what each
   profile's process is given; `values.yaml` references existing Secrets, and the `installation-secrets` hook Job

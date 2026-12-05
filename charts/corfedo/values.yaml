@@ -461,8 +461,23 @@ platform:
 # platform that apply to its pod (resources, env, extraEnv, extraVolumes, extraVolumeMounts, podAnnotations, podLabels,
 # nodeSelector, tolerations, affinity, serviceAccount), with platform's values as defaults.
 setup:
-  # Failed runs of a command before the Job fails; the kubelet waits up to five minutes between them.
+  # Failed runs of the setup Job's pod before the Job fails. A failed run fails at its first failed command; the next run
+  # starts again with migrate in a new pod, 10 seconds after the first failure and twice as long after each further one,
+  # up to ten minutes. With either value of setup.update, the Job fails at once without another run when migrate refuses
+  # the database (exit code 3) or rejects its arguments (exit code 2, for example setup.update Rolling with a platform
+  # image that does not know migrate --rolling).
   backoffLimit: 20
+  # How migrate updates the database. Rolling (migrate --rolling) runs while the previous release's profiles keep
+  # running. It proceeds on an empty database and on one that this release or a release it runs beside migrated last.
+  # After a helm rollback it leaves a database that a newer release running beside this one migrated as it is. It
+  # completes a first installation that failed part way, unless the setup Job's log says "The database records no
+  # release that migrated it": on a database that was empty before the installation, one upgrade with Stopped then
+  # completes it, and nothing needs to be stopped first. On any other database Rolling changes nothing and fails the
+  # Job, whose log says that the update is a stopped update. Stopped (migrate) is for a stopped update, after every
+  # profile is stopped: an upgrade to a release that does not run beside the installed one, such as one that skips a
+  # release. It refuses a database with migrations of a newer release, and the Job fails. Set Stopped for that upgrade
+  # only, so that the next upgrade is a rolling one again.
+  update: Rolling
 
 # The toolbox: one pod of the platform image that runs no profile and waits. The operator commands run in it with kubectl
 # exec, because no profile's pod holds the deployment login they connect with: engine-node status|drain|resume|revoke,

@@ -38,7 +38,7 @@ data:
     {{- dict "Storage" (include "corfedo.operator.storage" (dict "root" $root "files" $files) | fromYaml) | toPrettyJson | nindent 4 }}
 ---
 # Runs no profile: the pod waits, and an operator command runs in it with kubectl exec, with the container's environment
-# and files. The Deployment is outside the platform group, which an upgrade stops, and its pod has no workload
+# and files. The Deployment is outside the platform group, which a stopped update stops, and its pod has no workload
 # certificate, because no operator command calls another process of the deployment.
 apiVersion: apps/v1
 kind: Deployment

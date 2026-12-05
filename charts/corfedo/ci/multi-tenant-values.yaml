@@ -68,6 +68,7 @@ networkPolicy:
         cidr: 192.0.2.10/32
 setup:
   backoffLimit: 30
+  update: Stopped
   resources:
     limits: {memory: 1Gi}
   env:

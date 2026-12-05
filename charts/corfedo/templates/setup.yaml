@@ -15,7 +15,7 @@ hook Job, also when an upgrade that timed out is repeated with other values. The
 completed; after a failure they stay until the next upgrade.
 */}}
 {{- if kindIs "invalid" (.Values.setup).backoffLimit }}
-{{- fail "setup.backoffLimit is required: the failed runs of a command before the Job fails." }}
+{{- fail "setup.backoffLimit is required: the failed runs of the setup Job's pod before the Job fails, each starting again from migrate." }}
 {{- end }}
 {{- $hook := dict }}
 {{- $jobHook := dict }}
@@ -67,5 +67,14 @@ metadata:
   {{- end }}
 spec:
   backoffLimit: {{ .Values.setup.backoffLimit | int }}
+  # migrate exits with 3 when it refuses the database, having changed nothing, and with 2 when it rejects its arguments,
+  # for example --rolling in an image that does not know it. A retry would end the same way.
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: migrate
+          operator: In
+          values: [2, 3]
   template:
     {{- $template | nindent 4 }}

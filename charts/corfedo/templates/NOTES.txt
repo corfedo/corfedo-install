@@ -1,3 +1,4 @@
+{{- $setupPods := printf "app.kubernetes.io/name=%s,app.kubernetes.io/instance=%s,app.kubernetes.io/component=setup" (include "corfedo.name" .) .Release.Name }}
 {{ .Release.Name }} runs Corfedo {{ .Chart.AppVersion }} in the namespace {{ .Release.Namespace }}. The setup Job migrates the database and
 configures artifact storage.
 {{- if .Release.IsInstall }}
@@ -5,26 +6,160 @@ configures artifact storage.
 The installation is complete when the setup Job has completed; every profile restarts until then:
 
   kubectl wait job --namespace {{ .Release.Namespace }} --selector {{ include "corfedo.setup.jobSelector" . }} --for=condition=complete --timeout=15m
+
+kubectl wait does not return when the Job fails; it waits until the timeout. kubectl get job shows a failed Job, and the
+log of migrate names a refused update:
+
+  kubectl get job --namespace {{ .Release.Namespace }} --selector {{ include "corfedo.setup.jobSelector" . }}
+  kubectl logs --namespace {{ .Release.Namespace }} --selector {{ $setupPods }} --container migrate --prefix
+
+When the database was empty before this installation and the log of migrate says "The database records no release
+that migrated it", complete the installation with one upgrade with setup.update set to Stopped. Nothing needs to be
+stopped first:
+
+  helm upgrade {{ .Release.Name }} CHART --namespace {{ .Release.Namespace }} --values VALUES --set setup.update=Stopped
+
+After a failure for another reason, fix what the log names and run the same upgrade without --set setup.update=Stopped.
+When helm install --atomic (--rollback-on-failure in Helm 4) has removed the failed release, run helm install instead
+of helm upgrade, with the same options.
+
+An installation onto a database that an older release migrated is refused in the same cases as an upgrade. It is then
+done as a stopped update with the commands below, once every process of the older release is stopped.
 {{- end }}
 
-An upgrade that changes the chart version or the platform or engine image (image.platform, image.engine) stops the
-profiles, waits until their pods are gone and then upgrades, which runs the setup Job first. Each command runs only
-when the one before it succeeded:
+An upgrade to the next release, like any other change of values, is the helm upgrade alone. The profiles keep running:
+
+  helm upgrade {{ .Release.Name }} CHART --namespace {{ .Release.Namespace }} --values VALUES
+
+The upgrade runs the setup Job first and then replaces the pods. By default a rollout starts new pods beside the old
+ones, so each profile briefly runs more pods than its replicas, and a pool of search nodes or indexers replaces one pod
+at a time.
+{{- if (.Values.postgresql).enabled }}
+The chart's PostgreSQL server is a single pod, and Corfedo pauses while an upgrade replaces it.
+{{- end }}
+{{- if (.Values.keycloak).enabled }}
+The chart's Keycloak is a single pod, and sign-in pauses while an upgrade replaces it.
+{{- end }}
+{{- /* The pools that an upgrade does not replace in full, and the search pools that replace their pods on their own. */}}
+{{- $searchPools := 0 }}
+{{- $rolling := list }}
+{{- $onDelete := list }}
+{{- $partitioned := list }}
+{{- range $kind := list "search" "indexer" }}
+{{- $pools := (index $.Values $kind).pools | default dict }}
+{{- range $pool := keys $pools | sortAlpha }}
+{{- $own := index $pools $pool }}
+{{- if not (kindIs "invalid" $own) }}
+{{- $name := include "corfedo.engine.poolName" (dict "root" $ "kind" $kind "pool" $pool) }}
+{{- $strategy := (include "corfedo.engine.settings" (dict "root" $ "kind" $kind "pool" $pool) | fromYaml).updateStrategy | default dict }}
+{{- $partition := ($strategy.rollingUpdate).partition | default 0 | int }}
+{{- if eq $kind "search" }}
+{{- $searchPools = add1 $searchPools }}
+{{- end }}
+{{- if eq (toString $strategy.type) "OnDelete" }}
+{{- $onDelete = append $onDelete $name }}
+{{- else if gt $partition 0 }}
+{{- $key := printf "%s.updateStrategy" $kind }}
+{{- if not (kindIs "invalid" (($own | default dict).updateStrategy)) }}
+{{- $key = printf "%s.pools.%s.updateStrategy" $kind $pool }}
+{{- end }}
+{{- $partitioned = append $partitioned (dict "name" $name "partition" $partition "key" (printf "%s.rollingUpdate.partition" $key)) }}
+{{- else if eq $kind "search" }}
+{{- $rolling = append $rolling $name }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and (gt $searchPools 1) $rolling }}
+
+This release has more than one search pool, and during an upgrade the pools {{ join ", " $rolling }} replace their pods
+without waiting for other pools. Nodes that hold the copies of the same repository can then stop at the same time, and
+searches miss that repository until one of them is ready again. Before the next upgrade, set search.updateStrategy.type
+to OnDelete, and replace the search pods pool by pool after each upgrade.
+{{- end }}
+{{- if or $onDelete $partitioned }}
+
+After each upgrade, replace the pods it leaves unchanged, pool by pool and one pod at a time:
+{{ range $onDelete }}
+  {{ . }}: every pod (update strategy OnDelete)
+{{- end }}
+{{- range $partitioned }}
+  {{ .name }}: the pods with an ordinal below {{ .partition }} ({{ .key }})
+{{- end }}
+{{- if $onDelete }}
+
+In an OnDelete pool, delete a pod, and delete the next one once the new pod of the same name is ready.
+{{- end }}
+{{- if $partitioned }}
+
+In a pool with a partition, a deleted pod comes back unchanged: lower the partition in the values and upgrade again.
+{{- end }}
+{{- end }}
+
+An upgrade to a release that does not run beside the installed one, such as one that skips a release, is a stopped
+update. Run as the helm upgrade alone, it fails at once in the setup Job, before it changes the database or the
+profiles, and the log of migrate says that the update is a stopped update:
+
+  kubectl logs --namespace {{ .Release.Namespace }} --selector {{ $setupPods }} --container migrate --prefix
+
+For a stopped update, stop the profiles, wait until their pods are gone, and upgrade with setup.update set to Stopped.
+The search nodes, the indexers and the toolbox keep running. Each command runs only when the one before it succeeded,
+and helm upgrade takes every --values and --set option of the release:
 
   kubectl scale deployment --namespace {{ .Release.Namespace }} --selector {{ include "corfedo.platform.groupSelector" . }} --replicas=0 &&
   kubectl wait pod --namespace {{ .Release.Namespace }} --selector {{ include "corfedo.platform.groupSelector" . }} --for=delete --timeout=5m &&
-  helm upgrade {{ .Release.Name }} CHART --namespace {{ .Release.Namespace }} --values VALUES
+  helm upgrade {{ .Release.Name }} CHART --namespace {{ .Release.Namespace }} --values VALUES --set setup.update=Stopped
 
-Every other change of values is the helm upgrade alone, without the stop. The replicas of a profile or of a pool change
-only through the values. Where Helm applies with server-side apply, Helm 4's default for a release it installed, a count
-set with kubectl scale belongs to another field manager, and a later upgrade with a different count fails with a
-conflict; the scale to zero above leaves the count without an owner.
+setup.update=Stopped applies to that one upgrade only. Leave it out of the next one, also out of a values file that a
+deployment tool applies; an upgrade with --reuse-values keeps it unless that upgrade sets setup.update=Rolling. With it,
+the next ordinary upgrade migrates as if the profiles were stopped while they keep running.
+
+After an ordinary upgrade, helm rollback returns to the previous release, which runs on the database as the upgrade left
+it. While it is rolled back, helm upgrade with the same chart version works as usual, and the next upgrade to a newer
+release goes to the release rolled back from. After a stopped update, helm rollback does not bring the previous release
+back: going back needs the database backup taken before the update.
+{{- if (.Values.keycloak).enabled }}
+A rollback does not undo a version change of the chart's Keycloak, which does not start on a realm database that a newer
+Keycloak migrated.
+{{- end }}
+{{- if (.Values.postgresql).enabled }}
+A rollback does not undo a major version change of the chart's PostgreSQL server.
+{{- end }}
+
+A rollback to a revision that an upgrade created runs no setup Job, so storage.budgetGiB and servingPolicy keep the
+values of the revision rolled back from. A helm upgrade with the chart version and values of the revision rolled back
+to, and setup.update set to Rolling, sets them.
+
+A rollback to revision 1, the installation, runs the installation's setup Job again. So does the rollback of helm
+upgrade --atomic (--rollback-on-failure in Helm 4) after a failed first upgrade, unless that upgrade failed in its own
+setup Job. When the installation used setup.update Rolling, the database stays as it is, and storage.budgetGiB and
+servingPolicy return to the installation's values. Check that the Job completed:
+
+  kubectl get job --namespace {{ .Release.Namespace }} --selector {{ include "corfedo.setup.jobSelector" . }}
+
+When the installation used Stopped, which helm get values {{ .Release.Name }} --revision 1 shows, the Job fails on a
+database with migrations of the newer release: the rolled-back release still runs, and storage.budgetGiB and
+servingPolicy keep the newer revision's values until a helm upgrade with the installation's chart version and values,
+and setup.update set to Rolling. On a database without them the Job completes. A profile that restarts while the Job
+runs starts once the Job has completed.
+
+When the first upgrade after the installation failed in its own setup Job, the profiles keep running, and the rollback
+of helm upgrade --atomic runs no Job. With Helm 4 it completes. With Helm 3 it fails with "no ServiceAccount with the
+name ... found" and the release stays failed; roll back yourself:
+
+  helm rollback {{ .Release.Name }} 1 --namespace {{ .Release.Namespace }}
+
+Then fix what the log of migrate names and upgrade again.
+
+The replicas of a profile or of a pool change only through the values. Where Helm applies with server-side apply, Helm
+4's default for a release it installed, a count set with kubectl scale belongs to another field manager, and a later
+upgrade with a different count fails with a conflict; the scale to zero above leaves the count without an owner.
 
 A deployment tool that renders the chart as an installation, without Helm's distinction between installation and
-upgrade, applies the setup Job together with the profiles. The Job's name ends with a hash of its pod template and its
-configuration, so the Job is a new one only when either changed. For a change of the chart version or of the platform or
-engine image such a tool must itself stop the profiles, apply the setup Job and wait until it has completed, and then
-change the profiles.
+upgrade, gets the setup Job as an ordinary object instead of a hook. The Job's name ends with a hash of its pod template
+and its configuration, so the Job is a new one only when either changed. Such a tool applies the setup Job and waits
+until it has completed before it changes the profiles. For a stopped update it first stops the profiles and renders
+the chart with setup.update set to Stopped.
 {{- with (include "corfedo.installationSecrets" . | fromYaml).generate }}
 
 The installation-secrets hook creates {{ values . | sortAlpha | join ", " }} before an install or upgrade changes
