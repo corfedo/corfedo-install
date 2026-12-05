@@ -19,6 +19,9 @@
 {{- if not (kindIs "bool" $postgresql.jit) }}
 {{- fail "postgresql.jit is required: true or false." }}
 {{- end }}
+{{- if not (and (($postgresql.resources).requests).memory (($postgresql.resources).limits).memory) }}
+{{- fail "postgresql.resources.requests.memory and postgresql.resources.limits.memory are required: the server's memory, which holds sharedBuffers, sharedMemory and about 16 MiB per open connection; 4Gi held one pod of every profile with sharedBuffers 512MB." }}
+{{- end }}
 ---
 # The statements of the server's first start.
 apiVersion: v1

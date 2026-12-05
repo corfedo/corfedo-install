@@ -250,9 +250,15 @@ postgresql:
   # The size of /dev/shm, which parallel queries allocate from: a parallel hash join takes up to work_mem x 2 x
   # (workers + 1). It is memory of the pod and counts against the memory limit.
   sharedMemory: 512Mi
+  # Of the server's container; the memory request and limit are required. The limit holds sharedBuffers, the shared
+  # memory in use (sharedMemory) and one server process per open connection, about 16 MiB each on average and above
+  # 100 MiB for some during an index build. The open connections follow the profiles' replicas and pool ceilings
+  # (roles.<profile>.maxConnections). With sharedBuffers 512MB, 4Gi held one pod of every profile and two of web through
+  # indexing and upgrades, at a peak of about 1.3 GiB with about 65 connections; 2Gi was exceeded at 96 server
+  # processes.
   resources:
-    requests: {memory: 2Gi}
-    limits: {memory: 2Gi}
+    requests: {memory: null}
+    limits: {memory: null}
   nodeSelector: {}
   tolerations: []
   affinity: {}

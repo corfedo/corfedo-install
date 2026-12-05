@@ -18,6 +18,9 @@ postgresql:
   enabled: true
   volume:
     size: 20Gi
+  resources:
+    requests: {memory: 4Gi}
+    limits: {memory: 4Gi}
 keycloak:
   enabled: true
   image:
