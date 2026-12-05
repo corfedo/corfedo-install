@@ -519,6 +519,9 @@ roles:
     maxConnections: 56
   worker:
     maxConnections: 56
+  # By default ai-api and ai-executor call model providers over HTTPS at public addresses only (Ai:ProviderEgress:Mode).
+  # A provider endpoint that resolves to a private address, such as a model server inside the cluster, needs
+  # CORFEDO_Ai__ProviderEgress__Mode: AllowPrivateNetwork in the env of both.
   ai-api:
     maxConnections: 56
   ai-executor:
