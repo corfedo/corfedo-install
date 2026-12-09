@@ -319,7 +319,8 @@ keycloak:
     secret: {name: '{{ include "corfedo.fullname" . }}-keycloak', key: deployment-secret}
   # The password of corfedo-bootstrap, the temporary administrator of the master realm, which Keycloak creates together
   # with that realm at its first start. The setup signs in with it until corfedo-deploy works and then removes the
-  # administrator; later starts create none.
+  # administrator. Later starts create none unless Keycloak's Admin API refuses corfedo-deploy for want of its
+  # kc-admin-api client scope: the setup then has the administrator recreated with this password to grant the scope.
   bootstrapAdmin:
     password: {name: '{{ include "corfedo.fullname" . }}-keycloak', key: bootstrap-password}
   # The realm's first account, which may manage the realm's users: its email address, which is required and its username,

@@ -18,6 +18,8 @@
 {{- $setupPath := "/etc/corfedo/keycloak/setup" }}
 {{- $setupComplete := "/tmp/corfedo-keycloak-setup-complete" }}
 {{- $setupSession := "/run/corfedo/keycloak-setup" }}
+{{- $recoveryPath := "/run/corfedo/keycloak-recovery" }}
+{{- $recovery := printf "%s/requested" $recoveryPath }}
 ---
 # The realm of the install bundle, which Keycloak imports at its first start, the scripts the two containers of the pod
 # start with, and for the setup the list of the bundle's realm migrations and their files.
@@ -132,6 +134,8 @@ spec:
               value: {{ $secrets | quote }}
             - name: CORFEDO_KEYCLOAK_BOOTSTRAP_ADMIN
               value: {{ include "corfedo.keycloak.bootstrapAdmin" . | quote }}
+            - name: CORFEDO_KEYCLOAK_RECOVERY
+              value: {{ $recovery | quote }}
           ports:
             - name: http
               containerPort: {{ include "corfedo.keycloak.port" . }}
@@ -142,6 +146,13 @@ spec:
               port: http
             periodSeconds: 5
             timeoutSeconds: 3
+          # Fails while the setup requests the bootstrap administrator again, so that the kubelet stops the server and
+          # start.sh creates the administrator before it starts the server again.
+          livenessProbe:
+            exec:
+              command: [test, "!", -e, {{ $recovery }}]
+            periodSeconds: 5
+            timeoutSeconds: 5
           {{- with $keycloak.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -158,9 +169,12 @@ spec:
               mountPath: /opt/keycloak/data/import/corfedo.json
               subPath: realm.json
               readOnly: true
+            - name: recovery
+              mountPath: {{ $recoveryPath }}
         # The setup of this pod's Keycloak, at every start of the container: setup.sh creates the deployment client as the
         # bootstrap administrator, removes that administrator and applies the realm migrations, then waits for the pod's end.
-        # A setup that fails ends the container with an error, and the kubelet starts it again.
+        # A setup that fails ends the container with an error, and the kubelet starts it again. A deployment client without
+        # access to the Admin API has the bootstrap administrator recreated through the recovery volume.
         - name: setup
           image: {{ include "corfedo.keycloak.image" . }}
           imagePullPolicy: {{ ($keycloak.image).pullPolicy }}
@@ -188,6 +202,8 @@ spec:
               value: {{ $setupComplete | quote }}
             - name: CORFEDO_KEYCLOAK_SESSION
               value: {{ $setupSession | quote }}
+            - name: CORFEDO_KEYCLOAK_RECOVERY
+              value: {{ $recovery | quote }}
             - name: CORFEDO_FIRST_USER_EMAIL
               value: {{ $firstUserEmail | quote }}
             # The placeholders of the migration files.
@@ -216,6 +232,8 @@ spec:
               readOnly: true
             - name: setup-session
               mountPath: {{ $setupSession }}
+            - name: recovery
+              mountPath: {{ $recoveryPath }}
       volumes:
         # Each container mounts the secrets it reads and no others.
         - name: secrets
@@ -236,6 +254,10 @@ spec:
         - name: setup-session
           emptyDir:
             medium: Memory
+            sizeLimit: 1Mi
+        # The setup's request to recreate the bootstrap administrator, an empty file that restarts of either container keep.
+        - name: recovery
+          emptyDir:
             sizeLimit: 1Mi
         - name: configuration
           configMap:

@@ -17,5 +17,13 @@ KC_BOOTSTRAP_ADMIN_PASSWORD=$(secret bootstrap-password)
 CORFEDO_KEYCLOAK_CLIENT_SECRET=$(secret client-secret)
 CORFEDO_FIRST_USER_PASSWORD=$(secret first-user-password)
 export KC_DB_PASSWORD KC_BOOTSTRAP_ADMIN_USERNAME KC_BOOTSTRAP_ADMIN_PASSWORD CORFEDO_KEYCLOAK_CLIENT_SECRET CORFEDO_FIRST_USER_PASSWORD
+# The setup requests the bootstrap administrator again with the file CORFEDO_KEYCLOAK_RECOVERY, which fails the container's
+# liveness probe. The file is removed first, so the probe passes while kc.sh creates the administrator in the database with
+# no server running. An administrator that exists is kept.
+if [ -e "$CORFEDO_KEYCLOAK_RECOVERY" ]; then
+    rm -f -- "$CORFEDO_KEYCLOAK_RECOVERY"
+    /opt/keycloak/bin/kc.sh bootstrap-admin user --optimized --no-prompt --username "$KC_BOOTSTRAP_ADMIN_USERNAME" \
+        --password:env KC_BOOTSTRAP_ADMIN_PASSWORD
+fi
 # The image is built for PostgreSQL, so the server starts without a build step.
 exec /opt/keycloak/bin/kc.sh start --optimized --import-realm
