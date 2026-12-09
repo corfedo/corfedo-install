@@ -20,7 +20,7 @@ RUN { npm ls --omit=dev --all --parseable | tail -n +2; echo "$PWD/node_modules/
       cat "$d/$f"; echo; \
     done > THIRD-PARTY-LICENSES.txt
 
-FROM quay.io/keycloak/keycloak:26.7.4@sha256:82a77884f3af238beab1e7afd63b5f530e1b5c0590bd7aa60b40a40463e29b2c
+FROM quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
 COPY --from=theme /theme/dist_keycloak/corfedo-keycloak-theme.jar /opt/keycloak/providers/
 COPY --from=theme /theme/THIRD-PARTY-LICENSES.txt /licenses/corfedo-keycloak-theme.txt
 RUN /opt/keycloak/bin/kc.sh build --db=postgres
