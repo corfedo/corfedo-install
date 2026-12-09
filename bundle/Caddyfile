@@ -8,11 +8,13 @@
 
 {$CORFEDO_HOST} {
 	tls {$CORFEDO_TLS}
-	# The platform serves HTTPS with its workload certificate; Caddy validates it against the workload CA.
+	# The platform serves HTTPS with its workload certificate, issued for the name platform; Caddy validates it against the
+	# workload CA. The platform finds the workspace by the request's host, so it receives the host the client asked for and
+	# not the upstream's address.
 	reverse_proxy https://platform:8081 {
+		header_up Host {hostport}
 		transport http {
 			tls_trust_pool file /certs/workload-ca.crt
-			tls_server_name platform
 		}
 	}
 }
