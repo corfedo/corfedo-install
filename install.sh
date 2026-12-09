@@ -630,43 +630,106 @@ bundled() { [ "$(env_get CORFEDO_IDENTITY_PROVIDER)" = bundled ]; }
 kcadm() { quiet compose exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@" --no-config --server http://localhost:8080 --realm master; }
 as_bootstrap() { kcadm "$@" --user corfedo-bootstrap --password "$(env_get KC_BOOTSTRAP_ADMIN_PASSWORD "$generated/keycloak/bootstrap.env")"; }
 as_deployment() { kcadm "$@" --client corfedo-deploy --secret "$(cat "$generated/keycloak/deploy-secret")"; }
+# The recovery administrator signs in through admin-cli; kcadm.sh reads its password from KC_CLI_PASSWORD.
+as_recovery() {
+    (
+        KC_CLI_PASSWORD=$(cat "$generated/keycloak/recovery-password"); export KC_CLI_PASSWORD
+        quiet compose exec -T -e KC_CLI_PASSWORD keycloak /opt/keycloak/bin/kcadm.sh "$@" --no-config --server http://localhost:8080 \
+            --realm master --user corfedo-recovery
+    )
+}
+# Keycloak's Admin API accepts only tokens that carry its kc-admin-api client scope; the scope becomes a default scope of
+# the deployment client. AS is as_bootstrap or as_recovery.
+grant_admin_api_scope() { # AS
+    deploy_id=$("$1" get clients -r master -q clientId=corfedo-deploy --fields id | json_flat | json_get 0.id) \
+        || die 'The deployment client was not found.'
+    scope_id=$("$1" get client-scopes -r master --fields id,name --format csv --noquotes | sed -n 's/,kc-admin-api$//p')
+    [ -n "$scope_id" ] || die 'The account service has no kc-admin-api client scope.'
+    "$1" update "clients/$deploy_id/default-client-scopes/$scope_id" -r master -n
+}
+# Returns 0 when the deployment client reads the corfedo realm and 1 when it obtains a token that the Admin API answers
+# with 401, which a token without the kc-admin-api scope gets. Any other failure stops with kcadm.sh's diagnostics.
+deployment_access() {
+    as_deployment get realms/corfedo --fields realm >/dev/null 2>&1 && return 0
+    [ "$(tail -n 1 "$generated/setup/diagnostics.log")" != 'HTTP 401 Unauthorized' ] || return 1
+    cat "$generated/setup/diagnostics.log" >&2
+    die 'The deployment client cannot read the corfedo realm.'
+}
+# Verifies the deployment client. A client without the kc-admin-api scope gets it through a temporary recovery
+# administrator, which kc.sh bootstrap-admin creates while the server is stopped. Its password file
+# (generated/keycloak/recovery-password) exists from before its creation until after its removal, so an interrupted run
+# is finished by the next one.
+ensure_deployment_access() {
+    recovery_admin=''
+    if [ ! -f "$generated/keycloak/recovery-password" ]; then
+        ! deployment_access || return 0
+        openssl rand -hex 24 > "$generated/keycloak/recovery-password.next"
+        mv "$generated/keycloak/recovery-password.next" "$generated/keycloak/recovery-password"
+    elif as_recovery get realms/master --fields realm >/dev/null 2>&1; then
+        recovery_admin=1
+    elif deployment_access; then
+        # An earlier run removed the recovery administrator but stopped before removing its file.
+        rm -f "$generated/keycloak/recovery-password"
+        return 0
+    fi
+    step 'Granting the deployment client access to the account service Admin API'
+    if [ -z "$recovery_admin" ]; then
+        compose stop keycloak
+        (
+            CORFEDO_RECOVERY_PASSWORD=$(cat "$generated/keycloak/recovery-password"); export CORFEDO_RECOVERY_PASSWORD
+            quiet compose run --rm --no-deps -T -e CORFEDO_RECOVERY_PASSWORD keycloak bootstrap-admin user --optimized --no-prompt \
+                --username corfedo-recovery --password:env CORFEDO_RECOVERY_PASSWORD >/dev/null
+        )
+        compose up -d --wait --wait-timeout 300 keycloak
+        # bootstrap-admin succeeds without creating a user that exists, so only a sign-in proves the password.
+        as_recovery get realms/master --fields realm >/dev/null || die 'The temporary recovery administrator cannot sign in to Keycloak.'
+    fi
+    grant_admin_api_scope as_recovery
+    retry 10 as_deployment get realms/corfedo --fields realm >/dev/null || die 'The deployment client cannot read the corfedo realm.'
+    ! as_deployment get users -r master --fields id >/dev/null 2>&1 || die 'The deployment client can read master realm users.'
+    recovery_id=$(as_recovery get users -r master -q exact=true -q username=corfedo-recovery --fields id | json_flat | json_get 0.id) \
+        || die 'The temporary recovery administrator was not found.'
+    step 'Removing the temporary recovery administrator'
+    as_recovery delete "users/$recovery_id" -r master
+    rm -f "$generated/keycloak/recovery-password"
+}
 keycloak_ready=''
-# Starts Keycloak. On first start it creates and verifies the deployment client, checks the imported first account, removes
-# the bootstrap administrator and empties the bootstrap file. The first account's temporary password moves to
-# generated/keycloak/first-account until a run that completes prints it.
+# Starts Keycloak and verifies the deployment client. On first start it creates the deployment client, checks the imported
+# first account, removes the bootstrap administrator and empties the bootstrap file. The first account's temporary password
+# moves to generated/keycloak/first-account until a run that completes prints it.
 ensure_keycloak() {
     [ -z "$keycloak_ready" ] || return 0
     ensure_database
     step 'Starting the account service'
     compose up -d --wait --wait-timeout 300 keycloak
-    if [ -s "$generated/keycloak/bootstrap.env" ]; then
+    if [ -s "$generated/keycloak/bootstrap.env" ] && as_bootstrap get realms/master --fields realm >/dev/null 2>&1; then
         first_email=$(env_get CORFEDO_FIRST_USER_EMAIL "$generated/keycloak/bootstrap.env")
-        if as_bootstrap get realms/master --fields realm >/dev/null 2>&1; then
-            step 'Creating the deployment client'
-            if ! as_bootstrap get clients -r master -q clientId=corfedo-deploy --fields id | grep -q '"id"'; then
-                as_bootstrap create clients -r master -s clientId=corfedo-deploy -s enabled=true -s publicClient=false \
-                    -s serviceAccountsEnabled=true -s standardFlowEnabled=false -s directAccessGrantsEnabled=false \
-                    -s "secret=$(cat "$generated/keycloak/deploy-secret")" >/dev/null
-            fi
-            # A separate step: assignment right after the client's creation can fail once.
-            retry 10 as_bootstrap add-roles -r master --uusername service-account-corfedo-deploy --cclientid corfedo-realm \
-                --rolename view-realm --rolename manage-realm --rolename view-clients --rolename manage-clients \
-                || die 'Assigning the deployment client its roles failed.'
-            retry 10 as_deployment get realms/corfedo --fields realm >/dev/null || die 'The deployment client cannot read the corfedo realm.'
-            ! as_deployment get users -r master --fields id >/dev/null 2>&1 || die 'The deployment client can read master realm users.'
-            as_bootstrap get users -r corfedo -q exact=true -q "username=$first_email" --fields id | grep -q '"id"' \
-                || die 'The first account was not imported.'
-            bootstrap_id=$(as_bootstrap get users -r master -q exact=true -q username=corfedo-bootstrap --fields id | json_flat | json_get 0.id) \
-                || die 'The bootstrap administrator was not found.'
-            step 'Removing the bootstrap administrator'
-            as_bootstrap delete "users/$bootstrap_id" -r master
-        else
-            # An earlier run removed the administrator but stopped before emptying the file.
-            as_deployment get realms/corfedo --fields realm >/dev/null 2>&1 \
-                || die 'Neither the bootstrap administrator nor the deployment client can sign in to Keycloak.'
+        step 'Creating the deployment client'
+        if ! as_bootstrap get clients -r master -q clientId=corfedo-deploy --fields id | grep -q '"id"'; then
+            as_bootstrap create clients -r master -s clientId=corfedo-deploy -s enabled=true -s publicClient=false \
+                -s serviceAccountsEnabled=true -s standardFlowEnabled=false -s directAccessGrantsEnabled=false \
+                -s "secret=$(cat "$generated/keycloak/deploy-secret")" >/dev/null
         fi
-        printf 'EMAIL=%s\nPASSWORD=%s\n' "$first_email" "$(env_get CORFEDO_FIRST_USER_PASSWORD "$generated/keycloak/bootstrap.env")" \
-            > "$generated/keycloak/first-account"
+        grant_admin_api_scope as_bootstrap
+        # A separate step: assignment right after the client's creation can fail once.
+        retry 10 as_bootstrap add-roles -r master --uusername service-account-corfedo-deploy --cclientid corfedo-realm \
+            --rolename view-realm --rolename manage-realm --rolename view-clients --rolename manage-clients \
+            || die 'Assigning the deployment client its roles failed.'
+        retry 10 as_deployment get realms/corfedo --fields realm >/dev/null || die 'The deployment client cannot read the corfedo realm.'
+        ! as_deployment get users -r master --fields id >/dev/null 2>&1 || die 'The deployment client can read master realm users.'
+        as_bootstrap get users -r corfedo -q exact=true -q "username=$first_email" --fields id | grep -q '"id"' \
+            || die 'The first account was not imported.'
+        bootstrap_id=$(as_bootstrap get users -r master -q exact=true -q username=corfedo-bootstrap --fields id | json_flat | json_get 0.id) \
+            || die 'The bootstrap administrator was not found.'
+        step 'Removing the bootstrap administrator'
+        as_bootstrap delete "users/$bootstrap_id" -r master
+    else
+        # Keycloak has no bootstrap administrator, or an earlier run removed it but stopped before emptying the file.
+        ensure_deployment_access
+    fi
+    if [ -s "$generated/keycloak/bootstrap.env" ]; then
+        printf 'EMAIL=%s\nPASSWORD=%s\n' "$(env_get CORFEDO_FIRST_USER_EMAIL "$generated/keycloak/bootstrap.env")" \
+            "$(env_get CORFEDO_FIRST_USER_PASSWORD "$generated/keycloak/bootstrap.env")" > "$generated/keycloak/first-account"
         : > "$generated/keycloak/bootstrap.env"
         compose up -d --wait --wait-timeout 300 --force-recreate keycloak
     fi
